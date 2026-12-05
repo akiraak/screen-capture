@@ -31,8 +31,20 @@ Windows 用のスクリーンショットのアプリ。
 
 - クローンを置くのは spark・titan・Sx360（どれも Windows と WSL2）。アプリはこの 3 台の Windows で使う。
 - 3 台のうち 1 台が Arm64、2 台が x64。Arm64 の PC の WSL は aarch64 なので、x64 用のバイナリはそのままでは動かない。
-- Windows 用のビルドは Windows 側の Rust で行う（WSL から `cmd.exe /c "cargo build ..."` で呼べる）。
+- Windows 用のビルドは Windows 側の Rust で行う（下の「ビルドと試験」）。
 - ssh のセッションから exe を動かすと、ログオン中の画面ではない場所で動き、画面を撮れない。ログオン中の画面で試すときは、`schtasks /create ... /it` で一時的なタスクを作って走らせ、終わったら消す。
+
+## ビルドと試験
+
+WSL から動かす。`scripts/cargo.sh` が Windows 側の cargo を呼び、ビルドの出力を Windows 側（`%LOCALAPPDATA%\screen-capture\target`。`scripts/cargo.sh --target-dir` で出る）に置く。
+
+- ビルド: `scripts/cargo.sh build --release`（その PC の CPU 用）、`scripts/cargo.sh build --release --target x86_64-pc-windows-msvc`（x64 用。Arm64 の PC からも作れる）
+- 単体の試験: `scripts/cargo.sh test --release`
+- 自動の試験: `screen-capture.exe --selftest`。試験用の画面を出して、撮影とドラッグの範囲がずれないかを 1 ピクセルずつ見る。数秒、マウスが動く。何も保存しない
+- 常駐の試験: Windows の PowerShell で `scripts\check-resident.ps1 -exe <exe のパス>`。2 回起動しても 1 つだけか、キーで範囲選択が出るか、Esc で閉じるかを見る。動いている screen-capture を止めるので、常駐させて使っている PC では、終わったら起動し直す
+- `.ps1` は BOM 付きの UTF-8 で保存する（Windows PowerShell 5 が日本語を読めるように）
+
+設定ファイルは `%APPDATA%\screen-capture\settings.ini`（`hotkey = Alt+C`、`save_dir = <保存先>`）。保存先の既定は「ピクチャ」の下の `screen-capture`。
 
 ## 守ること
 
