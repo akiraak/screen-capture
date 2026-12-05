@@ -1,0 +1,19 @@
+# 鍵・マシンごとの値
+.env
+.env.*
+!.env.example
+
+# 撮った画像（個人の画面が写る）。リポジトリに入れない
+captures/
+screenshots/
+
+# ビルドの途中のファイル
+node_modules/
+dist/
+target/
+bin/
+obj/
+
+# OS・エディタの作るファイル
+.DS_Store
+Thumbs.db
