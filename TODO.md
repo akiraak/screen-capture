@@ -55,6 +55,7 @@
   - [x] Step 1: `scripts/release.sh` と、使い方（README）
   - [x] Step 2: 配布用の exe で自動の試験を流す（PC に触らないとき）
     - 結果（2026-12-06）: Arm64 の exe ですべて OK。x64 の exe はまだ動かしていない（Step 4 で確かめる）
-  - [ ] Step 3: main を push し、Release を作る（利用者に確かめてから）
+  - [x] Step 3: main を push し、Release を作る（利用者に確かめてから）
+    - 結果（2026-12-06）: v0.1.0 を公開した。上げた exe を落とし直して、手元のものと同じことを確かめた
   - [ ] Step 4: 3 台に入れて確かめる
   - [ ] Step 5: GitHub Actions でビルドする
