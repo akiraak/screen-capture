@@ -47,7 +47,12 @@
   - [x] Step 1: `src/context_menu.rs`（単体の試験つき）
   - [x] Step 2: 設定画面のスイッチ
   - [~] Step 3: 試す。手で確かめることを利用者に頼む
-- [ ] 配る: Arm64 と x64 の exe を GitHub Releases に上げ、3 台に入れる。あとで GitHub Actions でビルドする
+- [~] 配る: Arm64 と x64 の exe を GitHub Releases に上げ、3 台に入れる。あとで GitHub Actions でビルドする [plan](docs/plans/release.md)
   - 依存: 撮る、編集画面を作る、設定画面を作る、エクスプローラーの右クリックのメニュー
   - x64 の 2 台目では、試作をまだ試していない（ssh がつながらなかった）。入れるときに確かめる
   - x64 の 1 台目では、Screenpresso が Alt+C を使っていて登録できない。Screenpresso を消すのは pc-manager の作業
+  - [x] Step 1: `scripts/release.sh` と、使い方（README）
+  - [ ] Step 2: 配布用の exe で自動の試験を流す（PC に触らないとき）
+  - [ ] Step 3: main を push し、Release を作る（利用者に確かめてから）
+  - [ ] Step 4: 3 台に入れて確かめる
+  - [ ] Step 5: GitHub Actions でビルドする

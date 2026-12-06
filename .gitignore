@@ -3,6 +3,9 @@
 .env.*
 !.env.example
 
+# 公開しない情報を書く、Claude Code 用のファイル
+CLAUDE.local.md
+
 # 撮った画像（個人の画面が写る）。リポジトリに入れない
 captures/
 screenshots/

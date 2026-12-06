@@ -13,9 +13,9 @@ Windows 用のスクリーンショットのアプリ。
 - 常駐し、ログオン時に自動で起動する。撮るときのキーは設定で変えられる（最初は Alt+C）
 - 保存先を設定できる
 
-2026-12-05 に作った（利用者）。既製品（Snipping Tool・Greenshot・ShareX）を比べた記録は、pc-manager の `docs/plans/replace-screenpresso.md`。
+2026-12-05 に作った（利用者）。
 
-このプロジェクトは `~/project-manager` の `projects.yaml` に載っていて、管理画面の Tasks・Files のタブから見られる。
+公開しない情報（PC の名前、ほかの非公開のプロジェクトとの関係）は、`CLAUDE.local.md` に書く。git に入れないので、PC ごとに置く。
 
 ## アプリの作り（2026-12-05 に決めた）
 
@@ -29,7 +29,7 @@ Windows 用のスクリーンショットのアプリ。
 
 ## 実行環境
 
-- クローンを置くのは spark・titan・Sx360（どれも Windows と WSL2）。アプリはこの 3 台の Windows で使う。
+- クローンを置くのは 3 台の PC（どれも Windows と WSL2）。アプリはこの 3 台の Windows で使う。
 - 3 台のうち 1 台が Arm64、2 台が x64。Arm64 の PC の WSL は aarch64 なので、x64 用のバイナリはそのままでは動かない。
 - Windows 用のビルドは Windows 側の Rust で行う（下の「ビルドと試験」）。
 - ssh のセッションから exe を動かすと、ログオン中の画面ではない場所で動き、画面を撮れない。ログオン中の画面で試すときは、`schtasks /create ... /it` で一時的なタスクを作って走らせ、終わったら消す。
@@ -39,6 +39,7 @@ Windows 用のスクリーンショットのアプリ。
 WSL から動かす。`scripts/cargo.sh` が Windows 側の cargo を呼び、ビルドの出力を Windows 側（`%LOCALAPPDATA%\screen-capture\target`。`scripts/cargo.sh --target-dir` で出る）に置く。
 
 - ビルド: `scripts/cargo.sh build --release`（その PC の CPU 用）、`scripts/cargo.sh build --release --target x86_64-pc-windows-msvc`（x64 用。Arm64 の PC からも作れる）
+- 配布用のビルド: `scripts/release.sh`（Arm64 と x64 の exe を `dist/` に作る。ビルドした PC のパスを残さず、C のランタイムを入れる）。**ふつうのビルドの exe は、ユーザー名の入ったパスが残るので、公開しない**
 - 単体の試験: `scripts/cargo.sh test --release`
 - 自動の試験: `screen-capture.exe --selftest`。試験用の画面を出して、撮影とドラッグの範囲がずれないかを 1 ピクセルずつ見る。数秒、マウスが動く。何も保存しない
 - 常駐の試験: Windows の PowerShell で `scripts\check-resident.ps1 -exe <exe のパス>`。2 回起動しても 1 つだけか、キーで範囲選択が出るか、Esc で閉じるかを見る。動いている screen-capture を止めるので、常駐させて使っている PC では、終わったら起動し直す
@@ -55,8 +56,6 @@ WSL から動かす。`scripts/cargo.sh` が Windows 側の cargo を呼び、�
 - ほかのプロジェクトのファイルは変えない（利用者が頼んだときを除く）。
 
 ## タスク管理ルール
-
-project-manager と同じ決まり。管理画面の Tasks のタブが `TODO.md` を読む。
 
 - タスクは `TODO.md` で管理する。タスクの行は、親項目も含めて必ず `- [ ] 文面` の形で書く（`[ ]` 未着手 / `[x]` 完了 / `[~]` 進行中 / `[-]` 中止）。
 - `TODO.md` に書くのはタスクだけ。メモや決定事項は、関係するタスクの下に字下げして付ける。字下げが親子。
