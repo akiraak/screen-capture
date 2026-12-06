@@ -106,16 +106,7 @@ fn create_unique(dir: &Path, t: (u16, u16, u16, u16, u16, u16)) -> io::Result<(P
 }
 
 pub fn write_png(s: &Shot, f: impl io::Write) -> io::Result<()> {
-    let mut enc = png::Encoder::new(io::BufWriter::new(f), s.w as u32, s.h as u32);
-    enc.set_color(png::ColorType::Rgb);
-    enc.set_depth(png::BitDepth::Eight);
-    let mut wr = enc.write_header().map_err(io::Error::other)?;
-    let mut rgb = Vec::with_capacity((s.w * s.h * 3) as usize);
-    for p in s.px.chunks_exact(4) {
-        rgb.extend_from_slice(&[p[2], p[1], p[0]]);
-    }
-    wr.write_image_data(&rgb).map_err(io::Error::other)?;
-    wr.finish().map_err(io::Error::other)
+    crate::image::write_bgra(s.w, s.h, &s.px, f)
 }
 
 /// dir に、日時の名前で PNG を保存する

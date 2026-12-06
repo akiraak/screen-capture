@@ -19,24 +19,6 @@ use crate::windows_list::{self, Monitor, Target};
 const CLASS: windows::core::PCWSTR = w!("ScreenCaptureOverlay");
 const ESC_HOTKEY_ID: i32 = 0x0E5C;
 
-/// 窓を前に出す。Windows は、ほかのアプリが前にいると SetForegroundWindow を断ることがあるので、
-/// いま前にいるスレッドの入力にいったんつないでから出す
-fn bring_to_front(hwnd: HWND) {
-    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
-    unsafe {
-        let fg = GetForegroundWindow();
-        let fg_tid = GetWindowThreadProcessId(fg, None);
-        let me = GetCurrentThreadId();
-        let attached = fg_tid != 0 && fg_tid != me && AttachThreadInput(me, fg_tid, true).as_bool();
-        let _ = BringWindowToTop(hwnd);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(Some(hwnd));
-        if attached {
-            let _ = AttachThreadInput(me, fg_tid, false);
-        }
-    }
-}
-
 struct State {
     shot: Shot,
     dc_orig: HDC,
@@ -358,7 +340,7 @@ pub fn select_region(on_shown: impl FnOnce(HWND)) -> windows::core::Result<Optio
         Ok(hwnd) => unsafe {
             win::no_round(hwnd);
             let _ = ShowWindow(hwnd, SW_SHOW);
-            bring_to_front(hwnd);
+            win::bring_to_front(hwnd);
             let _ = RegisterHotKey(Some(hwnd), ESC_HOTKEY_ID, HOT_KEY_MODIFIERS(0), VK_ESCAPE.0 as u32);
             let _ = UpdateWindow(hwnd);
             on_shown(hwnd);

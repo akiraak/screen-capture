@@ -4,7 +4,10 @@
 mod app;
 mod autostart;
 mod capture;
+mod draw;
+mod editor;
 mod hotkey;
+mod image;
 mod overlay;
 mod selftest;
 mod settings;
@@ -19,7 +22,9 @@ fn main() {
         // 座標はすべて物理ピクセルで扱う
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
+    draw::startup();
     overlay::register_class();
+    editor::register_class();
     match std::env::args().nth(1).as_deref() {
         Some("--selftest") => {
             unsafe {
@@ -29,8 +34,10 @@ fn main() {
             selftest::register_class();
             std::process::exit(if selftest::run() { 0 } else { 1 });
         }
-        _ => {
-            if let Err(e) = app::run() {
+        arg => {
+            // 引数が画像のパスなら、編集画面で開く（右クリックのメニューから呼ばれる）
+            let open = arg.filter(|a| !a.starts_with("--")).map(|a| std::path::absolute(a).unwrap_or_else(|_| a.into()));
+            if let Err(e) = app::run(open) {
                 eprintln!("screen-capture: {}", e);
                 std::process::exit(1);
             }

@@ -1,19 +1,25 @@
 //! 常駐: 通知領域のアイコン、メニュー、撮るときのキー。
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::settings::{self, Settings};
-use crate::{autostart, capture, overlay, win};
+use crate::{autostart, capture, editor, overlay, win};
 
 const CLASS: PCWSTR = w!("ScreenCaptureResident");
 const WM_TRAY: u32 = WM_APP + 1;
+/// 渡されたパスを開く（WM_COPYDATA を受けたあと、送り手を待たせないよう、あとで開く）
+const WM_OPEN_PENDING: u32 = WM_APP + 2;
+/// WM_COPYDATA の dwData: 開く画像のパス（UTF-16）
+const COPYDATA_OPEN: usize = 0x5343_4f50;
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 
@@ -26,6 +32,7 @@ struct App {
     hotkey_ok: bool,
     capturing: bool,
     taskbar_created: u32,
+    pending: Vec<PathBuf>,
 }
 
 thread_local! {
@@ -95,6 +102,10 @@ fn do_capture(hwnd: HWND) {
             Ok(path) => {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 notify(hwnd, "保存した", &format!("{}（{}x{}）", name, shot.w, shot.h), false);
+                // 撮ったところのモニターに編集画面を出す
+                let center = POINT { x: shot.x + shot.w / 2, y: shot.y + shot.h / 2 };
+                with_app(|a| a.capturing = false);
+                editor::open_or_report(&path, Some(center));
             }
             Err(e) => notify(hwnd, "保存できない", &format!("{}: {}", dir.display(), e), true),
         },
@@ -151,6 +162,23 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             do_capture(hwnd);
             LRESULT(0)
         }
+        WM_COPYDATA => {
+            let cds = &*(lp.0 as *const COPYDATASTRUCT);
+            if cds.dwData != COPYDATA_OPEN || cds.lpData.is_null() {
+                return LRESULT(0);
+            }
+            let words = std::slice::from_raw_parts(cds.lpData as *const u16, cds.cbData as usize / 2);
+            let path = PathBuf::from(String::from_utf16_lossy(words));
+            with_app(|a| a.pending.push(path));
+            let _ = PostMessageW(Some(hwnd), WM_OPEN_PENDING, WPARAM(0), LPARAM(0));
+            LRESULT(1)
+        }
+        WM_OPEN_PENDING => {
+            for p in with_app(|a| std::mem::take(&mut a.pending)).unwrap_or_default() {
+                editor::open_or_report(&p, None);
+            }
+            LRESULT(0)
+        }
         WM_TRAY => {
             match lp.0 as u32 {
                 WM_LBUTTONUP => {
@@ -178,12 +206,40 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     }
 }
 
-/// 常駐する。終了するまで戻らない
-pub fn run() -> windows::core::Result<()> {
-    // 1 つだけ動かす。2 つ目は何もせずに終わる
+/// 常駐しているものに、画像のパスを渡して開かせる。渡せたら true
+fn send_to_resident(path: &std::path::Path) -> bool {
+    let words: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
+    // 常駐が立ち上がる途中なら、ウィンドウができるまで少し待つ
+    for _ in 0..50 {
+        unsafe {
+            if let Ok(h) = FindWindowW(CLASS, None) {
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(h, Some(&mut pid));
+                // 編集画面を前に出せるように、前に出す権利を渡す
+                let _ = AllowSetForegroundWindow(pid);
+                let cds = COPYDATASTRUCT { dwData: COPYDATA_OPEN, cbData: (words.len() * 2) as u32, lpData: words.as_ptr() as *mut _ };
+                let r = SendMessageW(h, WM_COPYDATA, None, Some(LPARAM(&cds as *const _ as isize)));
+                return r.0 != 0;
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    false
+}
+
+/// 常駐する。終了するまで戻らない。open が渡されたら、その画像を編集画面で開く
+/// （常駐しているものがあれば、そちらで開かせて、すぐ戻る）
+pub fn run(open: Option<PathBuf>) -> windows::core::Result<()> {
+    // 1 つだけ動かす。2 つ目は、開く画像があれば 1 つ目に渡して終わる
     let _mutex = unsafe {
         let m = windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\screen-capture-resident"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
+            if let Some(p) = open {
+                if !send_to_resident(&p) {
+                    editor::open_or_report(&p, None);
+                    run_loop();
+                }
+            }
             return Ok(());
         }
         m
@@ -192,7 +248,7 @@ pub fn run() -> windows::core::Result<()> {
     let loaded = settings::load();
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     APP.with(|a| {
-        *a.borrow_mut() = Some(App { settings: loaded.settings, hotkey_ok: false, capturing: false, taskbar_created })
+        *a.borrow_mut() = Some(App { settings: loaded.settings, hotkey_ok: false, capturing: false, taskbar_created, pending: Vec::new() })
     });
 
     win::register_class(CLASS, Some(proc_));
@@ -217,13 +273,21 @@ pub fn run() -> windows::core::Result<()> {
         notify(hwnd, "設定ファイルに読めない行がある", &loaded.warnings.join("\n"), true);
     }
     register_hotkey(hwnd);
+    if let Some(p) = open {
+        editor::open_or_report(&p, None);
+    }
+    run_loop();
+    Ok(())
+}
 
+/// メッセージを流す。常駐なら終了まで。常駐に渡せなかったときは、編集画面がすべて閉じるまで
+fn run_loop() {
+    let resident = with_app(|_| ()).is_some();
     unsafe {
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        while (resident || editor::open_count() > 0) && GetMessageW(&mut msg, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
     }
-    Ok(())
 }

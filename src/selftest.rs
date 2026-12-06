@@ -2,6 +2,7 @@
 //! モニターごとと、モニターの境目をまたぐ位置に、1 ピクセルのずれでもわかる試験用の画面を出し、
 //! (1) 撮った画像から切り出したもの、(2) 重ね合わせの上でドラッグして選んだもの を 1 ピクセルずつ見比べる。
 //! 試験用の画面だけを撮る。保存はしない（ほかの窓が写った画像を残さない）。
+//! 編集画面の試験は、一時フォルダーに試験用の画像を作って編集し、終わったら消す。
 
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::{self, bitmap_info, Shot};
+use crate::editor::{self, Tool, View};
+use crate::image::{self, Doc, Edit, Image};
 use crate::{overlay, settings, win};
 
 const CLASS: PCWSTR = w!("ScreenCapturePattern");
@@ -392,9 +395,104 @@ pub fn run() -> bool {
         }
         pump(Duration::from_millis(100));
     }
+    // 編集画面: 等倍で表示される画像と、縮めて表示される画像
+    let center = mons.first().map(|(_, r)| POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }).unwrap_or_default();
+    ok &= editor_test("編集画面（等倍）", 400, 300, center);
+    ok &= editor_test("編集画面（縮めて表示）", 4000, 3000, center);
+
     unsafe {
         let _ = SetCursorPos(orig_cursor.x, orig_cursor.y);
     }
     println!("{}", if ok { "結果: OK" } else { "結果: NG" });
     ok
+}
+
+/// 試験用の画像: どのピクセルも、となりと色が違う
+fn editor_image(w: i32, h: i32) -> Image {
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            px.extend_from_slice(&[(x * 7 ^ y) as u8, (y * 3 + x) as u8, (x + y * 5) as u8, 255]);
+        }
+    }
+    Image::new(w, h, px)
+}
+
+fn drag(a: (i32, i32), b: (i32, i32)) {
+    unsafe {
+        let _ = SetCursorPos(a.0, a.1);
+        pump(Duration::from_millis(50));
+        mouse(MOUSEEVENTF_LEFTDOWN);
+        for k in 1..=10 {
+            let _ = SetCursorPos(a.0 + (b.0 - a.0) * k / 10, a.1 + (b.1 - a.1) * k / 10);
+            pump(Duration::from_millis(20));
+        }
+        mouse(MOUSEEVENTF_LEFTUP);
+        pump(Duration::from_millis(200));
+    }
+}
+
+/// 試験用の画像を一時フォルダーに作って編集画面で開き、マウスでモザイクと塗りつぶしをかけ、Ctrl+S で保存する。
+/// 保存したファイルが、同じ四角に image.rs でかけた結果と 1 ピクセルずつ一致するかを見る
+fn editor_test(name: &str, w: i32, h: i32, near: POINT) -> bool {
+    let dir = std::env::temp_dir().join(format!("screen-capture-selftest-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let path = dir.join("editor.png");
+    let orig = editor_image(w, h);
+    let result = (|| -> Result<String, String> {
+        image::save_over(&orig, &path).map_err(|e| format!("試験用の画像を作れない: {}", e))?;
+        let hwnd = editor::open(&path, Some(near))?;
+        pump(Duration::from_millis(500));
+        let (vr, iw, ih) = editor::view_on_screen(hwnd).ok_or("表示の位置がわからない")?;
+        let v = View { x: vr.left, y: vr.top, w: vr.right - vr.left, h: vr.bottom - vr.top };
+        let at = |fx: i32, fy: i32| (v.x + v.w * fx / 100, v.y + v.h * fy / 100);
+        let mut want = Doc::new(orig.clone());
+        let red = [0, 0, 255];
+        for (tool, a, b) in [(Tool::Mosaic, at(20, 25), at(60, 70)), (Tool::Fill, at(50, 10), at(90, 50))] {
+            editor::set_tool(hwnd, tool, red);
+            drag(a, b);
+            let r = overlay::sel_rect(editor::to_image(v, iw, ih, a), editor::to_image(v, iw, ih, b));
+            want.apply(match tool {
+                Tool::Mosaic => Edit::Mosaic(r),
+                Tool::Fill => Edit::Fill(r, red),
+            });
+        }
+        win::bring_to_front(hwnd);
+        pump(Duration::from_millis(100));
+        key(VK_CONTROL, false);
+        key(VIRTUAL_KEY(b'S' as u16), false);
+        key(VIRTUAL_KEY(b'S' as u16), true);
+        key(VK_CONTROL, true);
+        pump(Duration::from_millis(500));
+        let got = image::load_png(&path).map_err(|e| format!("保存した画像を読めない: {}", e))?;
+        unsafe {
+            let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+        }
+        pump(Duration::from_millis(300));
+        if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+            // 保存していない（Ctrl+S が届かなかった）と、保存するかを聞かれて残る
+            return Err("編集画面が閉じない（保存されていない）".into());
+        }
+        if got == orig {
+            return Err("保存した画像が元のまま（編集か保存が届かなかった）".into());
+        }
+        let n = got.px.chunks_exact(4).zip(want.img.px.chunks_exact(4)).filter(|(a, b)| a[..3] != b[..3]).count();
+        let scale = if v.w == iw { "等倍".to_string() } else { format!("{}x{} を {}x{} で表示", iw, ih, v.w, v.h) };
+        if n == 0 {
+            Ok(format!("{}、モザイクと塗りつぶしを保存: 違うピクセル 0", scale))
+        } else {
+            Err(format!("{}、!! 違うピクセル {}", scale, n))
+        }
+    })();
+    let _ = std::fs::remove_dir_all(&dir);
+    match result {
+        Ok(m) => {
+            println!("[{}] {}", name, m);
+            true
+        }
+        Err(m) => {
+            println!("[{}] !! {}", name, m);
+            false
+        }
+    }
 }

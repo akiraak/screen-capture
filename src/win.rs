@@ -27,6 +27,48 @@ pub fn no_round(hwnd: HWND) {
     }
 }
 
+/// 窓の枠をダーク モードにする（縁や、Alt+Space のメニューが暗くなる）
+pub fn dark_frame(hwnd: HWND) {
+    unsafe {
+        let on: i32 = 1;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &on as *const _ as *const _, 4);
+    }
+}
+
+/// 小さい浮かぶ窓（色の見本など）: ダーク モード、角を小さく丸め、縁の色を付ける
+pub fn dark_popup(hwnd: HWND, border: windows::Win32::Foundation::COLORREF) {
+    dark_frame(hwnd);
+    unsafe {
+        let pref = DWMWCP_ROUNDSMALL;
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &pref as *const _ as *const _, std::mem::size_of_val(&pref) as u32);
+        let _ = DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &border as *const _ as *const _, 4);
+    }
+}
+
+/// 窓を前に出す。Windows は、ほかのアプリが前にいると SetForegroundWindow を断ることがあるので、
+/// いま前にいるスレッドの入力にいったんつないでから出す
+pub fn bring_to_front(hwnd: HWND) {
+    use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
+    unsafe {
+        let fg = GetForegroundWindow();
+        let fg_tid = GetWindowThreadProcessId(fg, None);
+        let me = GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != me && AttachThreadInput(me, fg_tid, true).as_bool();
+        let _ = BringWindowToTop(hwnd);
+        let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(Some(hwnd));
+        if attached {
+            let _ = AttachThreadInput(me, fg_tid, false);
+        }
+    }
+}
+
+/// 文字列を UTF-16（終わりに 0）にする
+pub fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
 /// 文字列を、固定長の UTF-16 の配列に入れる（入りきらない分は切る）
 pub fn copy_wide<const N: usize>(dst: &mut [u16; N], s: &str) {
     let mut i = 0;
