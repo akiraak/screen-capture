@@ -25,6 +25,7 @@ pub enum Icon {
     Plus,
     Zoom,
     Image,
+    Folder,
     Min,
     Max,
     Restore,
@@ -182,6 +183,21 @@ impl G {
                 }
                 line(20.5, 15.0, 16.5, 11.0);
                 line(16.5, 11.0, 6.5, 20.5);
+            }
+            Icon::Folder => {
+                // 見出しの付いたフォルダー
+                line(3.5, 7.0, 3.5, 18.0);
+                line(5.5, 20.0, 18.5, 20.0);
+                line(20.5, 18.0, 20.5, 10.0);
+                line(18.5, 8.0, 12.0, 8.0);
+                line(12.0, 8.0, 10.0, 5.0);
+                line(10.0, 5.0, 5.5, 5.0);
+                unsafe {
+                    GdipDrawArc(self.g, pen, px(3.5), py(5.0), 4.0 * s, 4.0 * s, 180.0, 90.0);
+                    GdipDrawArc(self.g, pen, px(3.5), py(16.0), 4.0 * s, 4.0 * s, 90.0, 90.0);
+                    GdipDrawArc(self.g, pen, px(16.5), py(16.0), 4.0 * s, 4.0 * s, 0.0, 90.0);
+                    GdipDrawArc(self.g, pen, px(16.5), py(8.0), 4.0 * s, 4.0 * s, 270.0, 90.0);
+                }
             }
             Icon::Min => line(6.0, 12.0, 18.0, 12.0),
             Icon::Max => rrect(6.5, 6.5, 11.0, 11.0, 1.2),

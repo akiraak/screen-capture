@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::settings::{self, Settings};
-use crate::{autostart, capture, editor, overlay, win};
+use crate::{autostart, capture, editor, overlay, settings_ui, win};
 
 const CLASS: PCWSTR = w!("ScreenCaptureResident");
 const WM_TRAY: u32 = WM_APP + 1;
@@ -20,14 +20,18 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_OPEN_PENDING: u32 = WM_APP + 2;
 /// WM_COPYDATA の dwData: 開く画像のパス（UTF-16）
 const COPYDATA_OPEN: usize = 0x5343_4f50;
+/// WM_COPYDATA の dwData: 設定画面を開く（2 回目の起動）
+const COPYDATA_SETTINGS: usize = 0x5343_5354;
 const HOTKEY_ID: i32 = 1;
 const TRAY_ID: u32 = 1;
 
 const ID_CAPTURE: usize = 1;
 const ID_AUTOSTART: usize = 2;
 const ID_EXIT: usize = 3;
+const ID_SETTINGS: usize = 4;
 
 struct App {
+    hwnd: HWND,
     settings: Settings,
     hotkey_ok: bool,
     capturing: bool,
@@ -52,10 +56,22 @@ fn add_tray(hwnd: HWND) {
     d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
     d.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
-    let tip = with_app(|a| format!("screen-capture（{} で撮る）", a.settings.hotkey)).unwrap_or_default();
-    win::copy_wide(&mut d.szTip, &tip);
+    win::copy_wide(&mut d.szTip, &tip_text());
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
+    }
+}
+
+fn tip_text() -> String {
+    with_app(|a| format!("screen-capture（{} で撮る）", a.settings.hotkey)).unwrap_or_default()
+}
+
+fn update_tip(hwnd: HWND) {
+    let mut d = tray_data(hwnd);
+    d.uFlags = NIF_TIP;
+    win::copy_wide(&mut d.szTip, &tip_text());
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
     }
 }
 
@@ -91,6 +107,57 @@ fn register_hotkey(hwnd: HWND) {
     }
 }
 
+fn try_register(hwnd: HWND, k: crate::hotkey::HotKey) -> bool {
+    unsafe { RegisterHotKey(Some(hwnd), HOTKEY_ID, HOT_KEY_MODIFIERS(k.mods) | MOD_NOREPEAT, k.vk).is_ok() }
+}
+
+/// いまの設定（設定画面が使う）
+pub fn current_settings() -> Settings {
+    with_app(|a| a.settings.clone()).unwrap_or_else(|| settings::load().settings)
+}
+
+/// 撮るときのキーを外す（設定画面でキーを押して決めている間）
+pub fn suspend_hotkey() {
+    if let Some(hwnd) = with_app(|a| a.hwnd) {
+        unsafe {
+            let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+        }
+    }
+}
+
+/// 撮るときのキーを登録し直す（何も知らせない）
+pub fn resume_hotkey() {
+    if let Some((hwnd, k)) = with_app(|a| (a.hwnd, a.settings.hotkey)) {
+        suspend_hotkey();
+        let ok = try_register(hwnd, k);
+        with_app(|a| a.hotkey_ok = ok);
+    }
+}
+
+/// 設定画面で保存した設定を使う: キーを登録し直し、設定ファイルに書く。
+/// 新しいキーを登録できなければ、前のキーに戻して Err
+pub fn apply_settings(new: Settings) -> Result<(), String> {
+    let (hwnd, old) = with_app(|a| (a.hwnd, a.settings.clone())).ok_or("常駐していない")?;
+    suspend_hotkey();
+    if !try_register(hwnd, new.hotkey) {
+        let ok = try_register(hwnd, old.hotkey);
+        with_app(|a| a.hotkey_ok = ok);
+        return Err(format!("{} はほかのアプリが使っていて登録できない。別のキーにする", new.hotkey));
+    }
+    if let Err(e) = settings::save(&new) {
+        suspend_hotkey();
+        let ok = try_register(hwnd, old.hotkey);
+        with_app(|a| a.hotkey_ok = ok);
+        return Err(format!("設定ファイルに書けない: {}", e));
+    }
+    with_app(|a| {
+        a.settings = new;
+        a.hotkey_ok = true;
+    });
+    update_tip(hwnd);
+    Ok(())
+}
+
 fn do_capture(hwnd: HWND) {
     // 撮っている途中に、もう一度キーが来ても無視する
     if with_app(|a| std::mem::replace(&mut a.capturing, true)) != Some(false) {
@@ -121,6 +188,8 @@ fn show_menu(hwnd: HWND) {
         let (hotkey, hotkey_ok) = with_app(|a| (a.settings.hotkey, a.hotkey_ok)).unwrap();
         let cap = if hotkey_ok { format!("撮る\t{}", hotkey) } else { "撮る".to_string() };
         let cap: Vec<u16> = cap.encode_utf16().chain(Some(0)).collect();
+        let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("設定…"));
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_CAPTURE, PCWSTR(cap.as_ptr()));
         let auto = if autostart::is_enabled() { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | auto, ID_AUTOSTART, w!("ログオン時に起動する"));
@@ -138,6 +207,7 @@ fn show_menu(hwnd: HWND) {
                 // メニューが閉じきってから撮る（メニューが写らないように）
                 let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(ID_CAPTURE), LPARAM(0));
             }
+            ID_SETTINGS => settings_ui::open(),
             ID_AUTOSTART => {
                 let r = if autostart::is_enabled() { autostart::disable() } else { autostart::enable() };
                 if let Err(e) = r {
@@ -162,8 +232,16 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             do_capture(hwnd);
             LRESULT(0)
         }
+        WM_COMMAND if wp.0 == ID_SETTINGS => {
+            settings_ui::open();
+            LRESULT(0)
+        }
         WM_COPYDATA => {
             let cds = &*(lp.0 as *const COPYDATASTRUCT);
+            if cds.dwData == COPYDATA_SETTINGS {
+                let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(ID_SETTINGS), LPARAM(0));
+                return LRESULT(1);
+            }
             if cds.dwData != COPYDATA_OPEN || cds.lpData.is_null() {
                 return LRESULT(0);
             }
@@ -206,9 +284,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
     }
 }
 
-/// 常駐しているものに、画像のパスを渡して開かせる。渡せたら true
-fn send_to_resident(path: &std::path::Path) -> bool {
-    let words: Vec<u16> = path.as_os_str().to_string_lossy().encode_utf16().collect();
+/// 常駐しているものに頼む: 画像のパスがあれば編集画面で開かせ、なければ設定画面を開かせる。渡せたら true
+fn send_to_resident(path: Option<&std::path::Path>) -> bool {
+    let words: Vec<u16> = path.map(|p| p.as_os_str().to_string_lossy().encode_utf16().collect()).unwrap_or_default();
+    let kind = if path.is_some() { COPYDATA_OPEN } else { COPYDATA_SETTINGS };
     // 常駐が立ち上がる途中なら、ウィンドウができるまで少し待つ
     for _ in 0..50 {
         unsafe {
@@ -217,7 +296,7 @@ fn send_to_resident(path: &std::path::Path) -> bool {
                 GetWindowThreadProcessId(h, Some(&mut pid));
                 // 編集画面を前に出せるように、前に出す権利を渡す
                 let _ = AllowSetForegroundWindow(pid);
-                let cds = COPYDATASTRUCT { dwData: COPYDATA_OPEN, cbData: (words.len() * 2) as u32, lpData: words.as_ptr() as *mut _ };
+                let cds = COPYDATASTRUCT { dwData: kind, cbData: (words.len() * 2) as u32, lpData: words.as_ptr() as *mut _ };
                 let r = SendMessageW(h, WM_COPYDATA, None, Some(LPARAM(&cds as *const _ as isize)));
                 return r.0 != 0;
             }
@@ -230,14 +309,20 @@ fn send_to_resident(path: &std::path::Path) -> bool {
 /// 常駐する。終了するまで戻らない。open が渡されたら、その画像を編集画面で開く
 /// （常駐しているものがあれば、そちらで開かせて、すぐ戻る）
 pub fn run(open: Option<PathBuf>) -> windows::core::Result<()> {
-    // 1 つだけ動かす。2 つ目は、開く画像があれば 1 つ目に渡して終わる
+    // 1 つだけ動かす。2 つ目は、1 つ目に頼んで（画像を開く、なければ設定画面を開く）終わる
     let _mutex = unsafe {
         let m = windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\screen-capture-resident"))?;
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            if let Some(p) = open {
-                if !send_to_resident(&p) {
-                    editor::open_or_report(&p, None);
-                    run_loop();
+            match open {
+                Some(p) => {
+                    if !send_to_resident(Some(&p)) {
+                        editor::open_or_report(&p, None);
+                        run_loop();
+                    }
+                }
+                // 引数なしの 2 回目の起動: 設定画面を開かせる
+                None => {
+                    send_to_resident(None);
                 }
             }
             return Ok(());
@@ -248,7 +333,7 @@ pub fn run(open: Option<PathBuf>) -> windows::core::Result<()> {
     let loaded = settings::load();
     let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
     APP.with(|a| {
-        *a.borrow_mut() = Some(App { settings: loaded.settings, hotkey_ok: false, capturing: false, taskbar_created, pending: Vec::new() })
+        *a.borrow_mut() = Some(App { hwnd: HWND::default(), settings: loaded.settings, hotkey_ok: false, capturing: false, taskbar_created, pending: Vec::new() })
     });
 
     win::register_class(CLASS, Some(proc_));
@@ -268,6 +353,7 @@ pub fn run(open: Option<PathBuf>) -> windows::core::Result<()> {
             None,
         )?
     };
+    with_app(|a| a.hwnd = hwnd);
     add_tray(hwnd);
     if !loaded.warnings.is_empty() {
         notify(hwnd, "設定ファイルに読めない行がある", &loaded.warnings.join("\n"), true);

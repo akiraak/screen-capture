@@ -80,7 +80,7 @@ impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             ParseError::Empty => write!(f, "キーが空"),
-            ParseError::UnknownKey(k) => write!(f, "知らないキー: {}", k),
+            ParseError::UnknownKey(k) => write!(f, "このキーは使えない: {}", k),
             ParseError::NoKey => write!(f, "修飾キーだけで、キーが無い"),
             ParseError::TwoKeys => write!(f, "修飾キーでないキーが 2 つある"),
             ParseError::NeedsModifier => write!(f, "英字・数字・Space には Ctrl・Alt・Win のどれかが要る"),
@@ -115,12 +115,49 @@ impl std::str::FromStr for HotKey {
             }
         }
         let vk = vk.ok_or(ParseError::NoKey)?;
+        HotKey::new(mods, vk)
+    }
+}
+
+impl HotKey {
+    /// 修飾キーとキーから作る（設定画面でキーを押して決めるとき）。設定ファイルに書けないキーは断る
+    pub fn new(mods: u32, vk: u32) -> Result<HotKey, ParseError> {
+        if !is_named(vk) {
+            return Err(ParseError::UnknownKey(format!("0x{:02X}", vk)));
+        }
         let plain = matches!(vk, 0x20 | 0x30..=0x39 | 0x41..=0x5A);
         if plain && mods & (MOD_CONTROL | MOD_ALT | MOD_WIN) == 0 {
             return Err(ParseError::NeedsModifier);
         }
         Ok(HotKey { mods, vk })
     }
+
+    /// 画面に出す形（`Ctrl + Shift + F12`）
+    pub fn pretty(&self) -> String {
+        self.to_string().replace('+', " + ")
+    }
+}
+
+/// 名前で書けるキーか（修飾キーは含まない）
+fn is_named(vk: u32) -> bool {
+    matches!(vk, 0x30..=0x39 | 0x41..=0x5A | 0x70..=0x87) || NAMED.iter().any(|&(_, v)| v == vk)
+}
+
+/// 修飾キーそのもの（Shift・Ctrl・Alt・Win）の仮想キー コードか
+pub fn is_modifier_vk(vk: u32) -> bool {
+    matches!(vk, 0x10 | 0x11 | 0x12 | 0x5B | 0x5C | 0xA0..=0xA5)
+}
+
+/// 修飾キーだけを、押している途中の表示にする（`Ctrl + Shift + …`）
+pub fn pretty_mods(mods: u32) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for (m, name) in [(MOD_CONTROL, "Ctrl"), (MOD_ALT, "Alt"), (MOD_SHIFT, "Shift"), (MOD_WIN, "Win")] {
+        if mods & m != 0 {
+            parts.push(name);
+        }
+    }
+    parts.push("…");
+    parts.join(" + ")
 }
 
 impl fmt::Display for HotKey {
@@ -172,6 +209,17 @@ mod tests {
         assert_eq!(p("Shift+Space"), Err(ParseError::NeedsModifier));
         assert!(p("Win+C").is_ok());
         assert!(p("Shift+F5").is_ok());
+    }
+
+    #[test]
+    fn keys_from_a_key_press() {
+        assert_eq!(HotKey::new(MOD_ALT, 0x43), Ok(DEFAULT));
+        assert_eq!(HotKey::new(MOD_CONTROL | MOD_SHIFT, 0x7B).unwrap().pretty(), "Ctrl + Shift + F12");
+        assert_eq!(HotKey::new(0, 0x2C), Ok(HotKey { mods: 0, vk: 0x2C })); // PrtSc だけでもよい
+        assert_eq!(HotKey::new(MOD_SHIFT, 0x41), Err(ParseError::NeedsModifier));
+        assert_eq!(HotKey::new(MOD_ALT, 0xBA), Err(ParseError::UnknownKey("0xBA".into()))); // 「:」など名前の無いキー
+        assert!(is_modifier_vk(0x11) && is_modifier_vk(0xA4) && is_modifier_vk(0x5B) && !is_modifier_vk(0x43));
+        assert_eq!(pretty_mods(MOD_CONTROL | MOD_SHIFT), "Ctrl + Shift + …");
     }
 
     #[test]

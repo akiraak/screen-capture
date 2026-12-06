@@ -20,6 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::bitmap_info;
 use crate::draw::{Icon, G};
+use crate::theme::*;
 use crate::image::{self, Bgr, Doc, Edit, Image};
 use crate::overlay::sel_rect;
 use crate::win::{self, wide};
@@ -35,23 +36,6 @@ const BAR: i32 = 52;
 const STATUS: i32 = 30;
 const CAP_W: i32 = 46;
 const MARGIN: i32 = 16;
-
-// 色（0xRRGGBB）。デザインの案 4（黒・保存を目立たせない）
-const C_BAR: u32 = 0x111111;
-const C_FG: u32 = 0xe4e4e4;
-const C_MUTED: u32 = 0x8e8e94;
-const C_DISABLED: u32 = 0x4a4a4e;
-const C_HOVER: u32 = 0x222222;
-const C_ON: u32 = 0x2a2a2a;
-const C_DIV: u32 = 0x292929;
-const C_SAVE: u32 = 0x2e2e2e;
-const C_SAVE_HOVER: u32 = 0x3a3a3a;
-const C_STAGE: u32 = 0x080808;
-const C_LINE: u32 = 0x1f1f1f;
-const C_IMG_BORDER: u32 = 0x1c1c1c;
-const C_CLOSE_HOVER: u32 = 0xc42b1c;
-const C_POP: u32 = 0x1d1d1d;
-const C_POP_LINE: u32 = 0x343434;
 
 /// 色の見本（B, G, R）: 黒・白・灰・赤・黄・緑・青
 pub const PALETTE: [Bgr; 7] = [[0x11, 0x11, 0x11], [255, 255, 255], [0x8a, 0x8a, 0x8a], [0x4d, 0x48, 0xe5], [0x3d, 0xc5, 0xff], [0x6c, 0xa4, 0x30], [0xdd, 0x63, 0x3e]];
@@ -131,10 +115,6 @@ pub fn to_client(v: View, iw: i32, ih: i32, r: RECT) -> RECT {
     RECT { left: fx(r.left, false), top: fy(r.top, false), right: fx(r.right, true), bottom: fy(r.bottom, true) }
 }
 
-fn contains(r: &RECT, p: (i32, i32)) -> bool {
-    p.0 >= r.left && p.0 < r.right && p.1 >= r.top && p.1 < r.bottom
-}
-
 /// 道具の段の並び
 #[derive(Default)]
 struct Layout {
@@ -160,23 +140,6 @@ struct Editor {
     /// ボタンを押した点（クライアントの座標）。画像の上で押したときだけ
     press: Option<(i32, i32)>,
     drag_to: (i32, i32),
-}
-
-fn make_font(px: i32, weight: i32) -> HFONT {
-    unsafe {
-        CreateFontW(-px, 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, (DEFAULT_PITCH.0 | FF_DONTCARE.0) as u32, w!("Yu Gothic UI"))
-    }
-}
-
-fn text_w(hdc: HDC, font: HFONT, s: &str) -> i32 {
-    let t: Vec<u16> = s.encode_utf16().collect();
-    let mut sz = SIZE::default();
-    unsafe {
-        let old = SelectObject(hdc, font.into());
-        let _ = GetTextExtentPoint32W(hdc, &t, &mut sz);
-        SelectObject(hdc, old);
-    }
-    sz.cx
 }
 
 impl Editor {
@@ -300,30 +263,12 @@ impl Editor {
     }
 }
 
-/// 0xRRGGBB → GDI の色
-fn cr(rgb: u32) -> COLORREF {
-    COLORREF(((rgb & 0xff) << 16) | (rgb & 0xff00) | ((rgb >> 16) & 0xff))
-}
-
-/// 0xRRGGBB → GDI+ の色（不透明）
-fn argb(rgb: u32) -> u32 {
-    0xff00_0000 | rgb
-}
-
-fn bgr_rgb(c: Bgr) -> u32 {
-    ((c[2] as u32) << 16) | ((c[1] as u32) << 8) | c[0] as u32
-}
-
 fn colorref(c: Bgr) -> COLORREF {
     COLORREF(c[0] as u32 * 0x10000 + c[1] as u32 * 0x100 + c[2] as u32)
 }
 
 fn from_colorref(c: COLORREF) -> Bgr {
     [(c.0 >> 16) as u8, (c.0 >> 8) as u8, c.0 as u8]
-}
-
-fn lparam_xy(l: LPARAM) -> (i32, i32) {
-    ((l.0 & 0xffff) as i16 as i32, ((l.0 >> 16) & 0xffff) as i16 as i32)
 }
 
 fn cell(hwnd: HWND) -> Option<&'static RefCell<Editor>> {
@@ -824,35 +769,6 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
     }
-}
-
-unsafe fn frame(hdc: HDC, r: RECT, t: i32, c: COLORREF) {
-    let br = CreateSolidBrush(c);
-    for k in 0..t {
-        let rr = RECT { left: r.left + k, top: r.top + k, right: r.right - k, bottom: r.bottom - k };
-        if rr.left < rr.right && rr.top < rr.bottom {
-            FrameRect(hdc, &rr, br);
-        }
-    }
-    let _ = DeleteObject(br.into());
-}
-
-unsafe fn fill(hdc: HDC, r: RECT, c: COLORREF) {
-    let br = CreateSolidBrush(c);
-    FillRect(hdc, &r, br);
-    let _ = DeleteObject(br.into());
-}
-
-fn inflate(r: RECT, d: i32) -> RECT {
-    RECT { left: r.left - d, top: r.top - d, right: r.right + d, bottom: r.bottom + d }
-}
-
-unsafe fn text(hdc: HDC, font: HFONT, color: u32, s: &str, mut r: RECT, flags: DRAW_TEXT_FORMAT) {
-    let old = SelectObject(hdc, font.into());
-    SetTextColor(hdc, cr(color));
-    let mut w: Vec<u16> = s.encode_utf16().collect();
-    DrawTextW(hdc, &mut w, &mut r, flags | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
-    SelectObject(hdc, old);
 }
 
 unsafe fn paint(hwnd: HWND, hdc: HDC, e: &Editor) {

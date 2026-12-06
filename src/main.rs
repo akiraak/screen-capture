@@ -11,6 +11,8 @@ mod image;
 mod overlay;
 mod selftest;
 mod settings;
+mod settings_ui;
+mod theme;
 mod win;
 mod windows_list;
 
@@ -23,8 +25,13 @@ fn main() {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     draw::startup();
+    unsafe {
+        // フォルダーを選ぶ画面（COM）のため
+        let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
+    }
     overlay::register_class();
     editor::register_class();
+    settings_ui::register_class();
     match std::env::args().nth(1).as_deref() {
         Some("--selftest") => {
             unsafe {

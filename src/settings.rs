@@ -49,6 +49,25 @@ pub fn parse(text: &str, default_save_dir: &Path) -> Loaded {
     Loaded { settings: s, warnings }
 }
 
+/// 設定ファイルの中身を作る
+pub fn render(s: &Settings) -> String {
+    format!(
+        "# screen-capture の設定（設定画面で保存すると書き直す）\r\nhotkey = {}\r\nsave_dir = {}\r\n",
+        s.hotkey,
+        s.save_dir.display()
+    )
+}
+
+/// 設定ファイルに書く（フォルダーが無ければ作る）
+#[cfg(windows)]
+pub fn save(s: &Settings) -> std::io::Result<()> {
+    let p = file_path();
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    std::fs::write(p, render(s))
+}
+
 #[cfg(windows)]
 pub fn file_path() -> PathBuf {
     let appdata = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
@@ -112,6 +131,14 @@ mod tests {
         let l = parse(text, &dir());
         assert_eq!(l.settings.hotkey, HotKey { mods: MOD_CONTROL | MOD_SHIFT, vk: 0x7B });
         assert_eq!(l.settings.save_dir, PathBuf::from(r"E:\shots\a b"));
+        assert!(l.warnings.is_empty(), "{:?}", l.warnings);
+    }
+
+    #[test]
+    fn render_then_parse_gives_the_same() {
+        let s = Settings { hotkey: HotKey { mods: MOD_CONTROL | MOD_SHIFT, vk: 0x2C }, save_dir: PathBuf::from(r"D:\写真\スクリーン ショット") };
+        let l = parse(&render(&s), &dir());
+        assert_eq!(l.settings, s);
         assert!(l.warnings.is_empty(), "{:?}", l.warnings);
     }
 
