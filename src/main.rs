@@ -9,6 +9,7 @@ mod overlay;
 mod selftest;
 mod settings;
 mod win;
+mod windows_list;
 
 use windows::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};

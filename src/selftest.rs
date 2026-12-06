@@ -136,6 +136,135 @@ fn show_pattern(x: i32, y: i32) -> windows::core::Result<HWND> {
     }
 }
 
+enum Step {
+    Move(i32, i32),
+    Down,
+    Up,
+    Esc,
+    /// 画面（重ね合わせを含む）を撮り、各点が枠の色か（true）、そうでないか（false）を見る
+    Frame(Vec<(i32, i32, bool)>),
+}
+
+const FRAME_BGR: [u8; 3] = [0xff, 0xcc, 0x00]; // 水色（メモリーの中は B, G, R の順）
+
+/// 枠の太さ（overlay と同じ計算）
+fn frame_thickness(dpi: u32) -> i32 {
+    (3 * dpi as i32 / 96).max(1)
+}
+
+fn dpi_at(x: i32, y: i32) -> u32 {
+    crate::windows_list::monitors()
+        .into_iter()
+        .find(|m| x >= m.rect.left && x < m.rect.right && y >= m.rect.top && y < m.rect.bottom)
+        .map(|m| m.dpi)
+        .unwrap_or(96)
+}
+
+fn key(vk: VIRTUAL_KEY, up: bool) {
+    let flags = if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+    let inp = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } } };
+    unsafe {
+        SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// 重ね合わせを出し、steps のとおりにマウスとキーを動かして、選ばれたものを返す。
+/// 重ね合わせを出せなかったときは None
+fn overlay_with(name: &str, what: &str, steps: Vec<Step>, ok: &mut bool) -> Option<windows::core::Result<Option<Shot>>> {
+    let frame_errors = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let fe = frame_errors.clone();
+    let t0 = Instant::now();
+    let mut placed = true;
+    let mut shown_ms = 0;
+    let got = overlay::select_region(|ov| {
+        shown_ms = t0.elapsed().as_millis();
+        let vr = capture::virtual_rect();
+        let mut owr = RECT::default();
+        let mut p = POINT { x: 0, y: 0 };
+        unsafe {
+            let _ = GetWindowRect(ov, &mut owr);
+            let _ = ClientToScreen(ov, &mut p);
+        }
+        if owr != vr || p.x != vr.left || p.y != vr.top {
+            println!("[{}] !! 重ね合わせの位置がずれた: window={:?} client0=({},{}) virtual={:?}", name, owr, p.x, p.y, vr);
+            placed = false;
+        }
+        std::thread::spawn(move || unsafe {
+            std::thread::sleep(Duration::from_millis(200));
+            for st in steps {
+                match st {
+                    Step::Move(x, y) => {
+                        let _ = SetCursorPos(x, y);
+                    }
+                    Step::Down => mouse(MOUSEEVENTF_LEFTDOWN),
+                    Step::Up => mouse(MOUSEEVENTF_LEFTUP),
+                    Step::Esc => {
+                        std::thread::sleep(Duration::from_millis(200));
+                        key(VK_ESCAPE, false);
+                        key(VK_ESCAPE, true);
+                    }
+                    Step::Frame(points) => {
+                        std::thread::sleep(Duration::from_millis(200));
+                        match capture::capture(capture::virtual_rect()) {
+                            Ok(sh) => {
+                                for (x, y, want) in points {
+                                    let i = (((y - sh.y) * sh.w + (x - sh.x)) * 4) as usize;
+                                    let got = sh.px[i..i + 3] == FRAME_BGR;
+                                    if got != want {
+                                        fe.lock().unwrap().push(format!("({},{}) が枠の色{}", x, y, if want { "でない" } else { "になっている" }));
+                                    }
+                                }
+                            }
+                            Err(e) => fe.lock().unwrap().push(format!("画面を撮れない: {}", e)),
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        });
+    });
+    *ok &= placed;
+    let errs = frame_errors.lock().unwrap();
+    if !errs.is_empty() {
+        println!("[{}] {}: !! 枠: {}", name, what, errs.join("、"));
+        *ok = false;
+    }
+    drop(errs);
+    if what == "ドラッグで選ぶ" {
+        println!("[{}] 重ね合わせが出るまで {} ms", name, shown_ms);
+    }
+    if let Err(e) = &got {
+        println!("[{}] {}: 重ね合わせを出せない: {}", name, what, e);
+        *ok = false;
+        return None;
+    }
+    Some(got)
+}
+
+/// 撮れた画像が試験用の画面と一致するか。in_monitor が Some((モニター, 試験用の画面)) なら、
+/// 画像はモニター全体で、その中の試験用の画面の位置を見る
+fn expect_pattern(name: &str, what: &str, got: Option<windows::core::Result<Option<Shot>>>, in_monitor: Option<(RECT, RECT)>) -> bool {
+    let s = match got {
+        Some(Ok(Some(s))) => s,
+        Some(Ok(None)) => {
+            println!("[{}] {}: !! 何も撮れなかった", name, what);
+            return false;
+        }
+        _ => return false,
+    };
+    let (part, size_ok) = match in_monitor {
+        Some((mr, wr)) => {
+            let size_ok = s.w == mr.right - mr.left && s.h == mr.bottom - mr.top;
+            let part = if size_ok { s.crop(RECT { left: wr.left - mr.left + s.x, top: wr.top - mr.top + s.y, right: wr.right - mr.left + s.x, bottom: wr.bottom - mr.top + s.y }) } else { s.clone() };
+            (part, size_ok)
+        }
+        None => (s.clone(), true),
+    };
+    let m = if size_ok { mismatches(&part) } else { None };
+    println!("[{}] {}: {}x{}、{}", name, what, s.w, s.h, describe(m));
+    m == Some(0)
+}
+
 fn describe(m: Option<usize>) -> String {
     match m {
         Some(n) => format!("違うピクセル {}", n),
@@ -171,15 +300,15 @@ pub fn run() -> bool {
     }
 
     // 試験用の画面を出す位置: モニターごとに 1 つ（中途半端な位置）と、横に並んだモニターの境目をまたぐ位置
-    let mut spots: Vec<(String, i32, i32)> = Vec::new();
+    let mut spots: Vec<(String, i32, i32, Option<RECT>)> = Vec::new();
     for (i, (_, mr)) in mons.iter().enumerate() {
-        spots.push((format!("モニター {}", i), mr.left + (mr.right - mr.left) / 3 + 7, mr.top + (mr.bottom - mr.top) / 3 + 5));
+        spots.push((format!("モニター {}", i), mr.left + (mr.right - mr.left) / 3 + 7, mr.top + (mr.bottom - mr.top) / 3 + 5, Some(*mr)));
     }
     for (i, (_, a)) in mons.iter().enumerate() {
         for (j, (_, b)) in mons.iter().enumerate() {
             let (top, bottom) = (a.top.max(b.top), a.bottom.min(b.bottom));
             if a.right == b.left && bottom - top > PAT_H + 20 {
-                spots.push((format!("モニター {}→{} の境目", i, j), a.right - PAT_W / 2, top + (bottom - top) / 2 - PAT_H / 2));
+                spots.push((format!("モニター {}→{} の境目", i, j), a.right - PAT_W / 2, top + (bottom - top) / 2 - PAT_H / 2, None));
             }
         }
     }
@@ -188,7 +317,7 @@ pub fn run() -> bool {
     unsafe {
         let _ = GetCursorPos(&mut orig_cursor);
     }
-    for (name, x, y) in spots {
+    for (name, x, y, monitor) in spots {
         let hwnd = match show_pattern(x, y) {
             Ok(h) => h,
             Err(e) => {
@@ -222,49 +351,41 @@ pub fn run() -> bool {
 
         // 2. 重ね合わせの上で、試験用の画面の左上から右下までドラッグする
         let (l, t, r, b) = (wr.left, wr.top, wr.right - 1, wr.bottom - 1);
-        let t0 = Instant::now();
-        let mut placed = true;
-        let got = overlay::select_region(|ov| {
-            println!("[{}] 重ね合わせが出るまで {} ms", name, t0.elapsed().as_millis());
-            let vr = capture::virtual_rect();
-            let mut owr = RECT::default();
-            let mut p = POINT { x: 0, y: 0 };
-            unsafe {
-                let _ = GetWindowRect(ov, &mut owr);
-                let _ = ClientToScreen(ov, &mut p);
-            }
-            if owr != vr || p.x != vr.left || p.y != vr.top {
-                println!("[{}] !! 重ね合わせの位置がずれた: window={:?} client0=({},{}) virtual={:?}", name, owr, p.x, p.y, vr);
-                placed = false;
-            }
-            std::thread::spawn(move || unsafe {
-                std::thread::sleep(Duration::from_millis(200));
-                let _ = SetCursorPos(l, t);
-                std::thread::sleep(Duration::from_millis(50));
-                mouse(MOUSEEVENTF_LEFTDOWN);
-                for k in 1..=10 {
-                    std::thread::sleep(Duration::from_millis(20));
-                    let _ = SetCursorPos(l + (r - l) * k / 10, t + (b - t) * k / 10);
-                }
-                std::thread::sleep(Duration::from_millis(50));
-                mouse(MOUSEEVENTF_LEFTUP);
-            });
-        });
-        ok &= placed;
+        let mut drag = vec![Step::Move(l, t), Step::Down];
+        drag.extend((1..=10).map(|k| Step::Move(l + (r - l) * k / 10, t + (b - t) * k / 10)));
+        drag.push(Step::Up);
+        let got = overlay_with(&name, "ドラッグで選ぶ", drag, &mut ok);
+        ok &= expect_pattern(&name, "ドラッグで選ぶ", got, None);
+
+        // 3. 試験用の画面の縁（左の辺の内側 1 ピクセル）をクリック → そのウィンドウ
+        let mid_y = (wr.top + wr.bottom) / 2;
+        // 枠は外側に描く: 外側の t ピクセルが枠の色、その外とウィンドウの中は枠の色でない
+        let t = frame_thickness(dpi_at(wr.left, mid_y));
+        let check = Step::Frame(vec![(wr.left - 1, mid_y, true), (wr.left - t, mid_y, true), (wr.left - t - 1, mid_y, false), (wr.left, mid_y, false), (wr.right, mid_y, true), (wr.right - 1, mid_y, false)]);
+        let got = overlay_with(&name, "ウィンドウの縁をクリック", vec![Step::Move(wr.left + 1, mid_y), check, Step::Down, Step::Up], &mut ok);
+        ok &= expect_pattern(&name, "ウィンドウの縁をクリック", got, None);
+
+        // 4. 試験用の画面の中ほどをクリック → 何も撮らず、Esc で閉じる
+        //    （真ん中だと、境目をまたぐ位置ではモニターの端に当たるので、左から 4 分の 1 の所）
+        let (cx, cy) = (wr.left + PAT_W / 4, mid_y);
+        let got = overlay_with(&name, "中ほどをクリック", vec![Step::Move(cx, cy), Step::Down, Step::Up, Step::Esc], &mut ok);
         match got {
-            Ok(Some(s)) => {
-                let m2 = mismatches(&s);
-                println!("[{}] ドラッグで選ぶ: {}x{}、{}", name, s.w, s.h, describe(m2));
-                ok &= m2 == Some(0);
-            }
-            Ok(None) => {
-                println!("[{}] ドラッグで選べなかった", name);
+            Some(Ok(None)) => println!("[{}] 中ほどをクリック: 何も撮らない（OK）", name),
+            Some(Ok(Some(s))) => {
+                println!("[{}] 中ほどをクリック: !! {}x{} を撮ってしまった", name, s.w, s.h);
                 ok = false;
             }
-            Err(e) => {
-                println!("[{}] 重ね合わせを出せない: {}", name, e);
-                ok = false;
-            }
+            _ => ok = false,
+        }
+
+        // 5. モニターの上の辺の真ん中（端のピクセル）をクリック → そのモニター
+        if let Some(mr) = monitor {
+            // モニター全体は、枠を内側に描く
+            let mx = (mr.left + mr.right) / 2;
+            let t = frame_thickness(dpi_at(mx, mr.top));
+            let check = Step::Frame(vec![(mx, mr.top, true), (mx, mr.top + t - 1, true), (mr.left, mr.top + (mr.bottom - mr.top) / 2, true), (mr.right - 1, mr.bottom - 1, true)]);
+            let got = overlay_with(&name, "モニターの端をクリック", vec![Step::Move(mx, mr.top), check, Step::Down, Step::Up], &mut ok);
+            ok &= expect_pattern(&name, "モニターの端をクリック", got, Some((mr, wr)));
         }
         unsafe {
             let _ = DestroyWindow(hwnd);
