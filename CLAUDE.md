@@ -44,7 +44,9 @@ WSL から動かす。`scripts/cargo.sh` が Windows 側の cargo を呼び、�
 - 常駐の試験: Windows の PowerShell で `scripts\check-resident.ps1 -exe <exe のパス>`。2 回起動しても 1 つだけか、キーで範囲選択が出るか、Esc で閉じるかを見る。動いている screen-capture を止めるので、常駐させて使っている PC では、終わったら起動し直す
 - `.ps1` は BOM 付きの UTF-8 で保存する（Windows PowerShell 5 が日本語を読めるように）
 
-設定ファイルは `%APPDATA%\screen-capture\settings.ini`（`hotkey = Alt+C`、`save_dir = <保存先>`）。保存先の既定は「ピクチャ」の下の `screen-capture`。
+設定ファイルは `%APPDATA%\screen-capture\settings.ini`（`hotkey = Alt+C`、`save_dir = <保存先>`）。保存先の既定は「ピクチャ」の下の `screen-capture`。設定画面（アイコンのメニューの「設定…」）で変えられる。
+
+右クリックのメニューは、設定画面のスイッチで `HKCU\Software\Classes\SystemFileAssociations\.png\shell\screen-capture` に登録する。Windows 11 では「その他のオプションを確認」の中に出る。
 
 ## 守ること
 

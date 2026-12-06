@@ -1,4 +1,4 @@
-//! 設定画面: 撮るときのキー、保存先、ログオン時に起動する。保存するまでは何も変わらない。
+//! 設定画面: 撮るときのキー、保存先、ログオン時の起動、右クリックのメニュー。保存するまでは何も変わらない。
 //! 見た目は編集画面と同じ黒（theme.rs）。1 つだけ開く。
 
 use std::cell::{Cell, RefCell};
@@ -19,7 +19,7 @@ use crate::draw::{Icon, G};
 use crate::hotkey::{self, HotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
 use crate::settings::Settings;
 use crate::theme::*;
-use crate::{app, autostart, win};
+use crate::{app, autostart, context_menu, win};
 
 const CLASS: PCWSTR = w!("ScreenCaptureSettings");
 
@@ -42,14 +42,18 @@ enum Item {
     Key,
     Change,
     Open,
-    Switch,
+    /// SWITCHES の何番目か
+    Switch(usize),
     Cancel,
     Save,
 }
 
+const SWITCHES: [&str; 2] = ["ログオン時に起動する", "PNG の右クリックのメニューに出す"];
+
 struct Ui {
     draft: Settings,
-    autostart: bool,
+    /// SWITCHES の順に、自動起動と右クリックのメニュー
+    on: [bool; 2],
     /// キーを押すのを待っている
     recording: bool,
     /// 待っている間に押している修飾キー
@@ -121,20 +125,21 @@ impl Ui {
         (field, change, open)
     }
 
-    fn switch_row(&self) -> RECT {
-        let y = self.dir_label_y() + self.u(18) + self.u(8) + self.u(FIELD_H) + self.u(24);
+    fn switch_row(&self, i: usize) -> RECT {
+        let first = self.dir_label_y() + self.u(18) + self.u(8) + self.u(FIELD_H) + self.u(24);
+        let y = first + i as i32 * self.u(40);
         RECT { left: self.u(PAD), top: y, right: self.u(W - PAD), bottom: y + self.u(32) }
     }
 
-    fn switch(&self) -> RECT {
-        let r = self.switch_row();
+    fn switch(&self, i: usize) -> RECT {
+        let r = self.switch_row(i);
         let (w, h) = (self.u(40), self.u(22));
         let t = (r.top + r.bottom - h) / 2;
         RECT { left: r.right - w, top: t, right: r.right, bottom: t + h }
     }
 
     fn divider_y(&self) -> i32 {
-        self.switch_row().bottom + self.u(24)
+        self.switch_row(SWITCHES.len() - 1).bottom + self.u(24)
     }
 
     fn footer(&self, hdc: HDC) -> (RECT, RECT) {
@@ -154,7 +159,7 @@ impl Ui {
     fn item_at(&self, hdc: HDC, p: (i32, i32)) -> Option<Item> {
         let (_, change, open) = self.dir_row(hdc);
         let (cancel, save) = self.footer(hdc);
-        [(Item::Key, self.key_field()), (Item::Change, change), (Item::Open, open), (Item::Switch, self.switch_row()), (Item::Cancel, cancel), (Item::Save, save)]
+        [(Item::Key, self.key_field()), (Item::Change, change), (Item::Open, open), (Item::Switch(0), self.switch_row(0)), (Item::Switch(1), self.switch_row(1)), (Item::Cancel, cancel), (Item::Save, save)]
             .into_iter()
             .find(|(_, r)| contains(r, p))
             .map(|(i, _)| i)
@@ -301,13 +306,17 @@ fn open_folder(hwnd: HWND) {
 /// 保存する。できたら閉じる
 fn save(hwnd: HWND) {
     stop_recording(hwnd);
-    let Some((draft, auto)) = with(hwnd, |u| (u.draft.clone(), u.autostart)) else { return };
+    let Some((draft, [auto, menu])) = with(hwnd, |u| (u.draft.clone(), u.on)) else { return };
     let result = (|| -> Result<(), (bool, String)> {
         std::fs::create_dir_all(&draft.save_dir).map_err(|e| (false, format!("保存先を作れない: {}", e)))?;
         app::apply_settings(draft.clone()).map_err(|e| (true, e))?;
         if auto != autostart::is_enabled() {
             let r = if auto { autostart::enable() } else { autostart::disable() };
             r.map_err(|e| (false, format!("ログオン時の起動を変えられない: {}", e)))?;
+        }
+        if menu != context_menu::is_enabled() {
+            let r = if menu { context_menu::enable() } else { context_menu::disable() };
+            r.map_err(|e| (false, format!("右クリックのメニューを変えられない: {}", e)))?;
         }
         Ok(())
     })();
@@ -336,8 +345,8 @@ fn click(hwnd: HWND, item: Item) {
             pick_folder(hwnd);
         }
         Item::Open => open_folder(hwnd),
-        Item::Switch => {
-            with(hwnd, |u| u.autostart = !u.autostart);
+        Item::Switch(i) => {
+            with(hwnd, |u| u.on[i] = !u.on[i]);
             redraw(hwnd);
         }
         Item::Cancel => unsafe {
@@ -473,7 +482,6 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, s: &Ui) {
     let key = s.key_field();
     let (dir, change, open) = s.dir_row(back);
     let (cancel, save) = s.footer(back);
-    let sw = s.switch();
     let hov = |i: Item| s.hover == Some(i);
     {
         let g = G::new(back);
@@ -504,11 +512,13 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, s: &Ui) {
         let (x, y, w, h) = rf(save);
         g.fill_round(x, y, w, h, uf(6.0), argb(if hov(Item::Save) { C_SAVE_HOVER } else { C_SAVE }));
         // スイッチ
-        let (x, y, w, h) = rf(sw);
-        g.fill_round(x, y, w, h, h / 2.0, argb(if s.autostart { C_FG } else { C_SAVE }));
-        let k = h - uf(6.0);
-        let kx = if s.autostart { x + w - uf(3.0) - k } else { x + uf(3.0) };
-        g.fill_round(kx, y + uf(3.0), k, k, k / 2.0, argb(if s.autostart { C_BAR } else { C_MUTED }));
+        for (i, &on) in s.on.iter().enumerate() {
+            let (x, y, w, h) = rf(s.switch(i));
+            g.fill_round(x, y, w, h, h / 2.0, argb(if on { C_FG } else { C_SAVE }));
+            let k = h - uf(6.0);
+            let kx = if on { x + w - uf(3.0) - k } else { x + uf(3.0) };
+            g.fill_round(kx, y + uf(3.0), k, k, k / 2.0, argb(if on { C_BAR } else { C_MUTED }));
+        }
         // 区切りの線
         g.fill_round(0.0, f(s.divider_y()), f(cw), 1.0, 0.0, argb(C_LINE));
     }
@@ -536,9 +546,11 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, s: &Ui) {
     text(back, s.font, C_FG, "変更…", change, DT_CENTER);
     text(back, s.font, C_FG, "開く", open, DT_CENTER);
 
-    let row = s.switch_row();
-    text(back, s.font, C_FG, "ログオン時に起動する", row, DT_LEFT);
-    text(back, s.font_small, C_MUTED, if s.autostart { "オン" } else { "オフ" }, RECT { right: sw.left - s.u(10), ..row }, DT_RIGHT);
+    for (i, name) in SWITCHES.iter().enumerate() {
+        let row = s.switch_row(i);
+        text(back, s.font, C_FG, name, row, DT_LEFT);
+        text(back, s.font_small, C_MUTED, if s.on[i] { "オン" } else { "オフ" }, RECT { right: s.switch(i).left - s.u(10), ..row }, DT_RIGHT);
+    }
 
     let (cancel_r, save_r) = (cancel, save);
     match &s.error {
@@ -576,7 +588,7 @@ pub fn open() {
         let _ = GetDpiForMonitor(mon, MDT_EFFECTIVE_DPI, &mut dpi, &mut dy);
         let mut ui = Ui {
             draft: settings,
-            autostart: autostart::is_enabled(),
+            on: [autostart::is_enabled(), context_menu::is_enabled()],
             recording: false,
             rec_mods: 0,
             key_error: None,

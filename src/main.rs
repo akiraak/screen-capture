@@ -4,6 +4,7 @@
 mod app;
 mod autostart;
 mod capture;
+mod context_menu;
 mod draw;
 mod editor;
 mod hotkey;
