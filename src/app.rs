@@ -7,6 +7,7 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow, GetSystemMetricsForDpi};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -55,10 +56,31 @@ fn add_tray(hwnd: HWND) {
     let mut d = tray_data(hwnd);
     d.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     d.uCallbackMessage = WM_TRAY;
-    d.hIcon = unsafe { LoadIconW(None, IDI_APPLICATION).unwrap_or_default() };
+    d.hIcon = tray_icon();
     win::copy_wide(&mut d.szTip, &tip_text());
     unsafe {
         let _ = Shell_NotifyIconW(NIM_ADD, &d);
+        let _ = DestroyIcon(d.hIcon); // 通知領域は写しを持つ
+    }
+}
+
+/// 通知領域のアイコンを、タスク バーのあるモニターの拡大率に合った大きさで読む
+fn tray_icon() -> HICON {
+    unsafe {
+        let dpi = FindWindowW(w!("Shell_TrayWnd"), None).map(|h| GetDpiForWindow(h)).unwrap_or(0);
+        let dpi = if dpi == 0 { GetDpiForSystem() } else { dpi };
+        win::load_icon(GetSystemMetricsForDpi(SM_CXSMICON, dpi)).unwrap_or_default()
+    }
+}
+
+/// 画面の構成や拡大率が変わったとき、アイコンをその大きさで読み直す
+fn update_tray_icon(hwnd: HWND) {
+    let mut d = tray_data(hwnd);
+    d.uFlags = NIF_ICON;
+    d.hIcon = tray_icon();
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+        let _ = DestroyIcon(d.hIcon);
     }
 }
 
@@ -265,6 +287,10 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 _ => {}
             }
+            LRESULT(0)
+        }
+        WM_DISPLAYCHANGE | WM_DPICHANGED => {
+            update_tray_icon(hwnd);
             LRESULT(0)
         }
         WM_DESTROY => {

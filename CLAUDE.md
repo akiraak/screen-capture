@@ -40,6 +40,7 @@ WSL から動かす。`scripts/cargo.sh` が Windows 側の cargo を呼び、�
 
 - ビルド: `scripts/cargo.sh build --release`（その PC の CPU 用）、`scripts/cargo.sh build --release --target x86_64-pc-windows-msvc`（x64 用。Arm64 の PC からも作れる）
 - 配布用のビルド: `scripts/release.sh`（Arm64 と x64 の exe を `dist/` に作る。ビルドした PC のパスを残さず、C のランタイムを入れる）。**ふつうのビルドの exe は、ユーザー名の入ったパスが残るので、公開しない**
+- アイコン: `assets/screen-capture.ico` を `build.rs` が exe に入れる。絵を変えるときは `scripts/gen-icon.py`（Pillow が要る）を直して流す
 - 単体の試験: `scripts/cargo.sh test --release`
 - 自動の試験: `screen-capture.exe --selftest`。試験用の画面を出して、撮影とドラッグの範囲がずれないかを 1 ピクセルずつ見る。数秒、マウスが動く。何も保存しない
 - 常駐の試験: Windows の PowerShell で `scripts\check-resident.ps1 -exe <exe のパス>`。2 回起動しても 1 つだけか、キーで範囲選択が出るか、Esc で閉じるかを見る。動いている screen-capture を止めるので、常駐させて使っている PC では、終わったら起動し直す

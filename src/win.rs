@@ -6,6 +6,17 @@ use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+/// exe に入れたアイコンの番号（build.rs と同じ）
+const ICON_ID: PCWSTR = PCWSTR(1 as *const u16);
+
+/// アプリのアイコンを、size ピクセルで読む。使い終わったら DestroyIcon
+pub fn load_icon(size: i32) -> windows::core::Result<HICON> {
+    unsafe {
+        let h = LoadImageW(Some(GetModuleHandleW(None)?.into()), ICON_ID, IMAGE_ICON, size, size, LR_DEFAULTCOLOR)?;
+        Ok(HICON(h.0))
+    }
+}
+
 pub fn register_class(name: PCWSTR, proc_: WNDPROC) {
     unsafe {
         let wc = WNDCLASSW {
@@ -13,6 +24,7 @@ pub fn register_class(name: PCWSTR, proc_: WNDPROC) {
             hInstance: GetModuleHandleW(None).unwrap_or_default().into(),
             lpszClassName: name,
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
+            hIcon: LoadIconW(GetModuleHandleW(None).ok().map(|m| m.into()), ICON_ID).unwrap_or_default(),
             ..Default::default()
         };
         RegisterClassW(&wc);
