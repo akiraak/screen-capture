@@ -363,7 +363,8 @@ pub fn run() -> bool {
         // 3. 試験用の画面の縁（左の辺の内側 1 ピクセル）をクリック → そのウィンドウ
         let mid_y = (wr.top + wr.bottom) / 2;
         // 枠は外側に描く: 外側の t ピクセルが枠の色、その外とウィンドウの中は枠の色でない
-        let t = frame_thickness(dpi_at(wr.left, mid_y));
+        // 太さは、ウィンドウの真ん中があるモニターの拡大率で決まる（境目をまたぐとき、左端のモニターとは違うことがある）
+        let t = frame_thickness(dpi_at((wr.left + wr.right) / 2, mid_y));
         let check = Step::Frame(vec![(wr.left - 1, mid_y, true), (wr.left - t, mid_y, true), (wr.left - t - 1, mid_y, false), (wr.left, mid_y, false), (wr.right, mid_y, true), (wr.right - 1, mid_y, false)]);
         let got = overlay_with(&name, "ウィンドウの縁をクリック", vec![Step::Move(wr.left + 1, mid_y), check, Step::Down, Step::Up], &mut ok);
         ok &= expect_pattern(&name, "ウィンドウの縁をクリック", got, None);
