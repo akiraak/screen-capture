@@ -30,6 +30,7 @@ const ID_CAPTURE: usize = 1;
 const ID_AUTOSTART: usize = 2;
 const ID_EXIT: usize = 3;
 const ID_SETTINGS: usize = 4;
+const ID_OPEN_DIR: usize = 5;
 
 struct App {
     hwnd: HWND,
@@ -213,6 +214,7 @@ fn show_menu(hwnd: HWND) {
         let _ = AppendMenuW(menu, MF_STRING, ID_SETTINGS, w!("設定…"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         let _ = AppendMenuW(menu, MF_STRING, ID_CAPTURE, PCWSTR(cap.as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_DIR, w!("保存先を開く"));
         let auto = if autostart::is_enabled() { MF_CHECKED } else { MF_UNCHECKED };
         let _ = AppendMenuW(menu, MF_STRING | auto, ID_AUTOSTART, w!("ログオン時に起動する"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
@@ -230,6 +232,11 @@ fn show_menu(hwnd: HWND) {
                 let _ = PostMessageW(Some(hwnd), WM_COMMAND, WPARAM(ID_CAPTURE), LPARAM(0));
             }
             ID_SETTINGS => settings_ui::open(),
+            ID_OPEN_DIR => {
+                if let Err(e) = win::open_folder(hwnd, &current_settings().save_dir) {
+                    notify(hwnd, "保存先を開けない", &e, true);
+                }
+            }
             ID_AUTOSTART => {
                 let r = if autostart::is_enabled() { autostart::disable() } else { autostart::enable() };
                 if let Err(e) = r {

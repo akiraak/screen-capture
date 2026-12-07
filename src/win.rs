@@ -76,6 +76,22 @@ pub fn bring_to_front(hwnd: HWND) {
     }
 }
 
+/// フォルダーをエクスプローラーで開く。無ければ作る。できなければ、理由を返す
+pub fn open_folder(hwnd: HWND, dir: &std::path::Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::w;
+    use windows::Win32::UI::Shell::ShellExecuteW;
+    std::fs::create_dir_all(dir).map_err(|e| format!("保存先を作れない: {}", e))?;
+    let p: Vec<u16> = dir.as_os_str().encode_wide().chain(Some(0)).collect();
+    // 32 以下はエラー
+    let r = unsafe { ShellExecuteW(Some(hwnd), w!("open"), PCWSTR(p.as_ptr()), None, None, SW_SHOWNORMAL) };
+    if r.0 as usize > 32 {
+        Ok(())
+    } else {
+        Err(format!("保存先を開けない（エラー {}）", r.0 as usize))
+    }
+}
+
 /// 文字列を UTF-16（終わりに 0）にする
 pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()

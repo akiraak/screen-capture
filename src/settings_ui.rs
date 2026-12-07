@@ -292,15 +292,9 @@ fn pick_folder(hwnd: HWND) {
 
 fn open_folder(hwnd: HWND) {
     let dir = with(hwnd, |u| u.draft.save_dir.clone()).unwrap_or_default();
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        with(hwnd, |u| u.error = Some(format!("保存先を作れない: {}", e)));
-        redraw(hwnd);
-        return;
-    }
-    let p = win::wide(&dir.to_string_lossy());
-    unsafe {
-        ShellExecuteW(Some(hwnd), w!("open"), PCWSTR(p.as_ptr()), None, None, SW_SHOWNORMAL);
-    }
+    let r = win::open_folder(hwnd, &dir);
+    with(hwnd, |u| u.error = r.err());
+    redraw(hwnd);
 }
 
 /// 保存する。できたら閉じる
