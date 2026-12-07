@@ -26,22 +26,6 @@ for pair in arm64:aarch64-pc-windows-msvc x64:x86_64-pc-windows-msvc; do
   "$repo/scripts/cargo.sh" build --release --locked --target "$triple"
   out="$repo/dist/screen-capture-$version-$name.exe"
   cp "$target_dir/$triple/release/screen-capture.exe" "$out"
-  python3 -I - "$out" "$user" "$(id -un)" "$name" <<'PY'
-import struct, sys
-path, *users, name = sys.argv[1:]
-d = open(path, "rb").read()
-low = d.lower()
-for u in users:
-    for prefix in ("users\\", "users/", "home\\", "home/"):
-        s = (prefix + u).lower()
-        if s.encode() in low or s.encode("utf-16le") in low:
-            sys.exit(f"NG: {path} に、ビルドした PC のパスが残っている")
-if b"vcruntime140" in low:
-    sys.exit(f"NG: {path} に VCRUNTIME140.dll が要る")
-machine = struct.unpack_from("<H", d, struct.unpack_from("<I", d, 0x3C)[0] + 4)[0]
-if machine != {"arm64": 0xAA64, "x64": 0x8664}[name]:
-    sys.exit(f"NG: {path} の CPU が違う（{machine:#x}）")
-print(f"OK: {name} {len(d)} バイト")
-PY
+  python3 -I "$repo/scripts/check-exe.py" "$out" "$name" "$user" "$(id -un)"
 done
 (cd "$repo/dist" && sha256sum ./*.exe | sed 's# \./# #' | tee SHA256SUMS.txt)

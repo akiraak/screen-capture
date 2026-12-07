@@ -40,6 +40,7 @@ WSL から動かす。`scripts/cargo.sh` が Windows 側の cargo を呼び、�
 
 - ビルド: `scripts/cargo.sh build --release`（その PC の CPU 用）、`scripts/cargo.sh build --release --target x86_64-pc-windows-msvc`（x64 用。Arm64 の PC からも作れる）
 - 配布用のビルド: `scripts/release.sh`（Arm64 と x64 の exe を `dist/` に作る。ビルドした PC のパスを残さず、C のランタイムを入れる）。**ふつうのビルドの exe は、ユーザー名の入ったパスが残るので、公開しない**
+- GitHub Actions（`.github/workflows/build.yml`）: main への push で、単体の試験と配布用のビルドをする。新しい版を出すときは、`Cargo.toml` の版を上げて push し、同じ版のタグ（`v0.1.3` の形）を push すると、exe の付いた下書きの Release ができる。説明を書いて公開するのは手で行う
 - アイコン: `assets/screen-capture.ico` を `build.rs` が exe に入れる。絵を変えるときは `scripts/gen-icon.py`（Pillow が要る）を直して流す
 - 単体の試験: `scripts/cargo.sh test --release`
 - 自動の試験: `screen-capture.exe --selftest`。試験用の画面を出して、撮影とドラッグの範囲がずれないかを 1 ピクセルずつ見る。数秒、マウスが動く。何も保存しない
