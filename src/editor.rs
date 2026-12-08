@@ -65,7 +65,7 @@ const TIPS: [(Btn, PCWSTR); 5] = [
     (Btn::Undo, w!("元に戻す（Ctrl+Z）")),
     (Btn::Copy, w!("画像をコピー（Ctrl+C）")),
     (Btn::DragOut, w!("ここからブラウザなどへドラッグして、画像をファイルで渡す")),
-    (Btn::Save, w!("上書き保存して閉じる（Ctrl+S）")),
+    (Btn::Save, w!("上書き保存して閉じる（Ctrl+S は保存だけ）")),
 ];
 
 /// 最小化・最大化・閉じる（自分で描く）
@@ -377,7 +377,7 @@ fn save(hwnd: HWND) -> bool {
     }
 }
 
-/// 保存して閉じる（2026-12-05、利用者）。保存できなければ閉じない
+/// 「保存」のボタン: 保存して閉じる（2026-12-05、利用者）。Ctrl+S は保存だけ（2026-12-08、利用者）。保存できなければ閉じない
 fn save_and_close(hwnd: HWND) {
     if save(hwnd) {
         unsafe {
@@ -827,7 +827,12 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         WM_KEYDOWN => {
             let ctrl = GetKeyState(VK_CONTROL.0 as i32) < 0;
             match (ctrl, VIRTUAL_KEY(wp.0 as u16)) {
-                (true, k) if k.0 == b'S' as u16 => save_and_close(hwnd),
+                (true, k) if k.0 == b'S' as u16 => {
+                    save(hwnd);
+                }
+                (true, k) if k.0 == b'W' as u16 => {
+                    let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
                 (true, k) if k.0 == b'Z' as u16 => undo(hwnd),
                 (true, k) if k.0 == b'C' as u16 => copy(hwnd),
                 (false, VK_ESCAPE) => {
