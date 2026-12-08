@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
+use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::{self, bitmap_info, Shot};
@@ -23,6 +24,11 @@ use crate::{overlay, settings, win};
 const CLASS: PCWSTR = w!("ScreenCapturePattern");
 const PAT_W: i32 = 301;
 const PAT_H: i32 = 201;
+
+thread_local! {
+    /// 試験用の画面に落とされたファイル
+    static DROPPED: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
+}
 
 pub fn register_class() {
     win::register_class(CLASS, Some(pattern_proc));
@@ -60,6 +66,14 @@ unsafe extern "system" fn pattern_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPA
             let info = bitmap_info(PAT_W, PAT_H);
             SetDIBitsToDevice(hdc, 0, 0, PAT_W as u32, PAT_H as u32, 0, 0, 0, PAT_H as u32, px.as_ptr() as *const _, &info, DIB_RGB_COLORS);
             let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        WM_DROPFILES => {
+            let h = HDROP(wp.0 as *mut _);
+            let mut buf = [0u16; 1024];
+            let n = DragQueryFileW(h, 0, Some(&mut buf)) as usize;
+            DragFinish(h);
+            DROPPED.with(|d| *d.borrow_mut() = Some(String::from_utf16_lossy(&buf[..n]).into()));
             LRESULT(0)
         }
         _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -433,6 +447,46 @@ fn drag(a: (i32, i32), b: (i32, i32)) {
     }
 }
 
+/// 編集画面の「ドラッグ」から、試験用の画面へドラッグして、渡ったファイルを読む
+fn drag_out_to_pattern(hwnd: HWND) -> Result<Image, String> {
+    let from = editor::drag_button_on_screen(hwnd).ok_or("「ドラッグ」の位置がわからない")?;
+    let (x, y) = (from.0 - PAT_W / 2, from.1 + 150);
+    let target = show_pattern(x, y).map_err(|e| e.to_string())?;
+    unsafe {
+        DragAcceptFiles(target, true);
+    }
+    pump(Duration::from_millis(200));
+    DROPPED.with(|d| *d.borrow_mut() = None);
+    let to = (x + PAT_W / 2, y + PAT_H / 2);
+    // ドラッグの間は編集画面の処理が戻らないので、別のスレッドからマウスを動かす
+    let t = std::thread::spawn(move || unsafe {
+        let _ = SetCursorPos(from.0, from.1);
+        std::thread::sleep(Duration::from_millis(100));
+        mouse(MOUSEEVENTF_LEFTDOWN);
+        std::thread::sleep(Duration::from_millis(100));
+        for k in 1..=20 {
+            let _ = SetCursorPos(from.0 + (to.0 - from.0) * k / 20, from.1 + (to.1 - from.1) * k / 20);
+            // 動き始めたあと、大きな画像では写しを書くのに時間がかかる
+            std::thread::sleep(Duration::from_millis(if k == 10 { 3000 } else { 30 }));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        mouse(MOUSEEVENTF_LEFTUP);
+    });
+    while !t.is_finished() {
+        pump(Duration::from_millis(50));
+    }
+    pump(Duration::from_millis(500));
+    unsafe {
+        let _ = DestroyWindow(target);
+    }
+    let path = DROPPED.with(|d| d.borrow_mut().take()).ok_or("「ドラッグ」で、ファイルが渡らない")?;
+    let img = image::load_png(&path).map_err(|e| format!("渡ったファイルを読めない: {}", e));
+    if let Some(dir) = path.parent().filter(|_| crate::drag_out::is_copy(&path)) {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    img
+}
+
 /// 試験用の画像を一時フォルダーに作って編集画面で開き、マウスでモザイクと塗りつぶしをかけ、Ctrl+S で保存する。
 /// 保存したファイルが、同じ四角に image.rs でかけた結果と 1 ピクセルずつ一致するかを見る
 fn editor_test(name: &str, w: i32, h: i32, near: POINT) -> bool {
@@ -458,6 +512,14 @@ fn editor_test(name: &str, w: i32, h: i32, near: POINT) -> bool {
                 Tool::Fill => Edit::Fill(r, red),
             });
         }
+        // 保存する前に「ドラッグ」で渡す: 編集した結果が渡り、元のファイルは変わらない
+        let sent = drag_out_to_pattern(hwnd)?;
+        if sent.px != want.img.px {
+            return Err("「ドラッグ」で渡した画像が、編集した結果と違う".into());
+        }
+        if image::load_png(&path).map_err(|e| e.to_string())? != orig {
+            return Err("「ドラッグ」で渡したら、元のファイルが変わった".into());
+        }
         win::bring_to_front(hwnd);
         pump(Duration::from_millis(100));
         key(VK_CONTROL, false);
@@ -480,7 +542,7 @@ fn editor_test(name: &str, w: i32, h: i32, near: POINT) -> bool {
         let n = got.px.chunks_exact(4).zip(want.img.px.chunks_exact(4)).filter(|(a, b)| a[..3] != b[..3]).count();
         let scale = if v.w == iw { "等倍".to_string() } else { format!("{}x{} を {}x{} で表示", iw, ih, v.w, v.h) };
         if n == 0 {
-            Ok(format!("{}、モザイクと塗りつぶしを保存: 違うピクセル 0", scale))
+            Ok(format!("{}、モザイクと塗りつぶしを保存: 違うピクセル 0、ドラッグで渡すのも OK", scale))
         } else {
             Err(format!("{}、!! 違うピクセル {}", scale, n))
         }

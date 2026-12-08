@@ -20,6 +20,7 @@ pub enum Icon {
     Mosaic,
     Undo,
     Copy,
+    DragOut,
     Save,
     Chevron,
     Plus,
@@ -155,6 +156,21 @@ impl G {
                     GdipDrawArc(self.g, pen, px(3.0), py(11.0), 4.0 * s, 4.0 * s, 90.0, 90.0);
                 }
                 rrect(8.5, 8.5, 12.5, 12.5, 2.0);
+            }
+            Icon::DragOut => {
+                // 右上が開いた四角と、そこから外へ出る矢印
+                line(11.0, 4.5, 5.5, 4.5);
+                line(3.5, 6.5, 3.5, 18.5);
+                line(5.5, 20.5, 17.5, 20.5);
+                line(19.5, 18.5, 19.5, 13.0);
+                unsafe {
+                    GdipDrawArc(self.g, pen, px(3.5), py(4.5), 4.0 * s, 4.0 * s, 180.0, 90.0);
+                    GdipDrawArc(self.g, pen, px(3.5), py(16.5), 4.0 * s, 4.0 * s, 90.0, 90.0);
+                    GdipDrawArc(self.g, pen, px(15.5), py(16.5), 4.0 * s, 4.0 * s, 0.0, 90.0);
+                }
+                line(10.5, 13.5, 20.5, 3.5);
+                line(15.0, 3.5, 20.5, 3.5);
+                line(20.5, 3.5, 20.5, 9.0);
             }
             Icon::Save => {
                 rrect(3.5, 3.5, 17.0, 17.0, 2.5);

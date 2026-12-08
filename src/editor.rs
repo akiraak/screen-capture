@@ -12,13 +12,14 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::SystemInformation::GetTickCount64;
 use windows::Win32::UI::Controls::Dialogs::*;
-use windows::Win32::UI::Controls::WM_MOUSELEAVE;
+use windows::Win32::UI::Controls::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::bitmap_info;
+use crate::drag_out;
 use crate::draw::{Icon, G};
 use crate::theme::*;
 use crate::image::{self, Bgr, Doc, Edit, Image};
@@ -53,8 +54,19 @@ enum Btn {
     Color,
     Undo,
     Copy,
+    /// ここからほかのアプリへドラッグして、画像をファイルで渡す
+    DragOut,
     Save,
 }
+
+/// 文字のないボタンの説明（カーソルを乗せると出る）
+const TIPS: [(Btn, PCWSTR); 5] = [
+    (Btn::Color, w!("塗りつぶしの色を選ぶ")),
+    (Btn::Undo, w!("元に戻す（Ctrl+Z）")),
+    (Btn::Copy, w!("画像をコピー（Ctrl+C）")),
+    (Btn::DragOut, w!("ここからブラウザなどへドラッグして、画像をファイルで渡す")),
+    (Btn::Save, w!("上書き保存して閉じる（Ctrl+S）")),
+];
 
 /// 最小化・最大化・閉じる（自分で描く）
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,8 +144,9 @@ struct Editor {
     tool: Tool,
     dpi: u32,
     font: HFONT,
-    font_bold: HFONT,
     font_small: HFONT,
+    /// ボタンの説明を出す窓（編集画面と一緒に消える）
+    tip: HWND,
     lay: Layout,
     hover: Option<Hover>,
     cap_down: Option<Cap>,
@@ -158,12 +171,11 @@ impl Editor {
     fn set_dpi(&mut self, dpi: u32) {
         self.dpi = dpi;
         unsafe {
-            for f in [self.font, self.font_bold, self.font_small] {
+            for f in [self.font, self.font_small] {
                 let _ = DeleteObject(f.into());
             }
         }
         self.font = make_font(self.scale(13), FW_NORMAL.0 as i32);
-        self.font_bold = make_font(self.scale(13), FW_SEMIBOLD.0 as i32);
         self.font_small = make_font(self.scale(12), FW_NORMAL.0 as i32);
     }
 
@@ -222,11 +234,12 @@ impl Editor {
         push(Btn::Tool(Tool::Mosaic), iconed("モザイク"), &mut x);
         lay.divs.push(x + u(5));
         x += u(12);
-        push(Btn::Color, u(10) + u(16) + u(8) + text_w(hdc, self.font, "色") + u(6) + u(14) + u(8), &mut x);
+        push(Btn::Color, u(10) + u(16) + u(6) + u(14) + u(8), &mut x);
         lay.divs.push(x + u(5));
         x += u(12);
         push(Btn::Undo, u(38), &mut x);
-        push(Btn::Copy, iconed("コピー"), &mut x);
+        push(Btn::Copy, u(38), &mut x);
+        push(Btn::DragOut, u(38), &mut x);
         lay.left_end = x;
         // 右から: 閉じる・最大化・最小化、保存
         let mut rx = c.right;
@@ -234,7 +247,7 @@ impl Editor {
             lay.caps.push((cap, RECT { left: rx - u(CAP_W), top: 0, right: rx, bottom: bar }));
             rx -= u(CAP_W);
         }
-        let sw = u(14) + u(16) + u(7) + text_w(hdc, self.font_bold, "保存") + u(14);
+        let sw = u(14) + u(16) + u(14);
         let st = (bar - u(32)) / 2;
         lay.buttons.push((Btn::Save, RECT { left: rx - u(8) - sw, top: st, right: rx - u(8), bottom: st + u(32) }));
         lay.name = RECT { left: x + u(12), top: 0, right: rx - u(8) - sw - u(12), bottom: bar };
@@ -242,6 +255,21 @@ impl Editor {
             ReleaseDC(Some(hwnd), hdc);
         }
         self.lay = lay;
+        self.place_tips(hwnd);
+    }
+
+    /// 説明を出す場所と文字の大きさを、いまの並びに合わせる
+    fn place_tips(&self, hwnd: HWND) {
+        if self.tip.is_invalid() {
+            return;
+        }
+        unsafe {
+            SendMessageW(self.tip, WM_SETFONT, Some(WPARAM(self.font_small.0 as usize)), Some(LPARAM(0)));
+            for (i, (b, _)) in TIPS.iter().enumerate() {
+                let ti = TTTOOLINFOW { rect: self.button_rect(*b).unwrap_or_default(), ..tool_info(hwnd, i) };
+                SendMessageW(self.tip, TTM_NEWTOOLRECTW, None, Some(LPARAM(&ti as *const _ as isize)));
+            }
+        }
     }
 
     fn button_at(&self, p: (i32, i32)) -> Option<Btn> {
@@ -260,6 +288,37 @@ impl Editor {
     fn min_client_w(&self) -> i32 {
         let save = self.button_rect(Btn::Save).map(|r| r.right - r.left).unwrap_or(0);
         self.lay.left_end + self.scale(60) + save + self.scale(8) + self.scale(CAP_W) * 3
+    }
+}
+
+fn tool_info(hwnd: HWND, id: usize) -> TTTOOLINFOW {
+    TTTOOLINFOW {
+        // 終わりの lpReserved は、新しい版（comctl32 の 6）だけのもの。入れると、いま使う版では登録できない
+        cbSize: std::mem::offset_of!(TTTOOLINFOW, lpReserved) as u32,
+        uFlags: TTF_SUBCLASS,
+        hwnd,
+        uId: id,
+        ..Default::default()
+    }
+}
+
+/// ボタンの説明を出す窓を作る（場所は place_tips で合わせる）
+fn create_tips(hwnd: HWND) -> windows::core::Result<HWND> {
+    unsafe {
+        let icc = INITCOMMONCONTROLSEX { dwSize: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32, dwICC: ICC_BAR_CLASSES };
+        let _ = InitCommonControlsEx(&icc);
+        let style = WS_POPUP | WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX);
+        let tip = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, None, style, 0, 0, 0, 0, Some(hwnd), None, None, None)?;
+        SendMessageW(tip, TTM_SETTIPBKCOLOR, Some(WPARAM(cr(C_POP).0 as usize)), None);
+        SendMessageW(tip, TTM_SETTIPTEXTCOLOR, Some(WPARAM(cr(C_FG).0 as usize)), None);
+        let m = 6 * GetDpiForWindow(hwnd) as i32 / 96;
+        let margin = RECT { left: m, top: m / 2, right: m, bottom: m / 2 };
+        SendMessageW(tip, TTM_SETMARGIN, None, Some(LPARAM(&margin as *const _ as isize)));
+        for (i, (_, t)) in TIPS.iter().enumerate() {
+            let ti = TTTOOLINFOW { lpszText: windows::core::PWSTR(t.0 as *mut _), ..tool_info(hwnd, i) };
+            SendMessageW(tip, TTM_ADDTOOLW, None, Some(LPARAM(&ti as *const _ as isize)));
+        }
+        Ok(tip)
     }
 }
 
@@ -346,6 +405,30 @@ fn copy(hwnd: HWND) {
     let Some(dib) = with(hwnd, |e| dib24(&e.doc.img)) else { return };
     if let Err(err) = put_clipboard(hwnd, &dib) {
         message(hwnd, &format!("クリップボードにコピーできない。\n{}", err), MB_OK | MB_ICONWARNING);
+    }
+}
+
+/// 「ドラッグ」を押したとき: そのまま動かしたら、いまの画像をファイルとしてドラッグする
+fn drag_file_out(hwnd: HWND) {
+    unsafe {
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        // 動かさずに放したら何もしない
+        if !DragDetect(hwnd, p).as_bool() {
+            return;
+        }
+    }
+    let Some(copy) = with(hwnd, |e| drag_out::make_copy(&e.doc.img, &e.file_name())) else { return };
+    let r = copy.map_err(|e| e.to_string()).and_then(|path| unsafe {
+        // ドラッグしている間は、この窓には落とせないようにする
+        DragAcceptFiles(hwnd, false);
+        let r = drag_out::run(hwnd, &path);
+        DragAcceptFiles(hwnd, true);
+        r.map_err(|e| e.to_string())
+    });
+    set_hover(hwnd, None);
+    if let Err(err) = r {
+        message(hwnd, &format!("ドラッグで渡せない。\n{}", err), MB_OK | MB_ICONWARNING);
     }
 }
 
@@ -446,6 +529,7 @@ fn press_button(hwnd: HWND, b: Btn) {
         }
         Btn::Undo => undo(hwnd),
         Btn::Copy => copy(hwnd),
+        Btn::DragOut => drag_file_out(hwnd),
         Btn::Save => save_and_close(hwnd),
     }
     unsafe {
@@ -462,6 +546,10 @@ fn drop_files(hwnd: HWND, hdrop: HDROP) {
         DragFinish(hdrop);
         PathBuf::from(String::from_utf16_lossy(&buf[..n as usize]))
     };
+    // ほかの編集画面からドラッグした写しは開かない（開くと、保存が一時ファイルに行ってしまう）
+    if drag_out::is_copy(&path) {
+        return;
+    }
     win::bring_to_front(hwnd);
     if !confirm_discard(hwnd) {
         return;
@@ -532,7 +620,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let p = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut RefCell<Editor>;
             if !p.is_null() {
                 let e = Box::from_raw(p);
-                for f in [e.borrow().font, e.borrow().font_bold, e.borrow().font_small] {
+                for f in [e.borrow().font, e.borrow().font_small] {
                     let _ = DeleteObject(f.into());
                 }
                 OPEN.with(|o| o.set(o.get().saturating_sub(1)));
@@ -840,6 +928,7 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, e: &Editor) {
                 Btn::Tool(Tool::Mosaic) => g.icon(Icon::Mosaic, ix, iy(18), f(u(18)), argb(fg), stroke),
                 Btn::Undo => g.icon(Icon::Undo, ix, iy(18), f(u(18)), argb(fg), stroke),
                 Btn::Copy => g.icon(Icon::Copy, ix, iy(18), f(u(18)), argb(fg), stroke),
+                Btn::DragOut => g.icon(Icon::DragOut, ix, iy(18), f(u(18)), argb(fg), stroke),
                 Btn::Save => g.icon(Icon::Save, x + f(u(14)), iy(16), f(u(16)), argb(0xffffff), uf(1.8)),
                 Btn::Color => {
                     g.fill_round(ix, iy(16), f(u(16)), f(u(16)), uf(4.0), argb(bgr_rgb(color)));
@@ -874,16 +963,12 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, e: &Editor) {
     // 文字
     SetBkMode(back, TRANSPARENT);
     for &(b, r) in &e.lay.buttons {
-        let fg = if b == Btn::Undo && !can_undo { C_DISABLED } else { C_FG };
-        let (label, left, font, fg) = match b {
-            Btn::Tool(Tool::Fill) => ("塗りつぶし", u(10) + u(18) + u(8), e.font, fg),
-            Btn::Tool(Tool::Mosaic) => ("モザイク", u(10) + u(18) + u(8), e.font, fg),
-            Btn::Color => ("色", u(10) + u(16) + u(8), e.font, fg),
-            Btn::Copy => ("コピー", u(10) + u(18) + u(8), e.font, fg),
-            Btn::Save => ("保存", u(14) + u(16) + u(7), e.font_bold, 0xffffff),
-            Btn::Undo => continue,
+        let label = match b {
+            Btn::Tool(Tool::Fill) => "塗りつぶし",
+            Btn::Tool(Tool::Mosaic) => "モザイク",
+            _ => continue, // ほかはアイコンだけ（説明は TIPS）
         };
-        text(back, font, fg, label, RECT { left: r.left + left, top: r.top, right: r.right, bottom: r.bottom }, DT_LEFT);
+        text(back, e.font, C_FG, label, RECT { left: r.left + u(10) + u(18) + u(8), ..r }, DT_LEFT);
     }
     let name = format!("{}{}", if e.doc.dirty() { "● " } else { "" }, e.file_name());
     text(back, e.font_small, C_MUTED, &name, e.lay.name, DT_CENTER | DT_END_ELLIPSIS);
@@ -1136,8 +1221,8 @@ pub fn open(path: &Path, near: Option<POINT>) -> Result<HWND, String> {
             tool: Tool::Mosaic,
             dpi,
             font: HFONT::default(),
-            font_bold: HFONT::default(),
             font_small: HFONT::default(),
+            tip: HWND::default(),
             lay: Layout::default(),
             hover: None,
             cap_down: None,
@@ -1179,7 +1264,12 @@ pub fn open(path: &Path, near: Option<POINT>) -> Result<HWND, String> {
         win::dark_frame(hwnd);
         // タイトルの段を消したので、窓の枠を計算し直させる
         let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
-        with(hwnd, |e| e.relayout(hwnd));
+        // 説明の窓を作れなくても、編集はできる
+        let tip = create_tips(hwnd).unwrap_or_default();
+        with(hwnd, |e| {
+            e.tip = tip;
+            e.relayout(hwnd);
+        });
         let _ = ShowWindow(hwnd, SW_SHOW);
         win::bring_to_front(hwnd);
         let _ = UpdateWindow(hwnd);
@@ -1205,6 +1295,16 @@ pub fn view_on_screen(hwnd: HWND) -> Option<(RECT, i32, i32)> {
         let _ = ClientToScreen(hwnd, &mut p);
     }
     Some((RECT { left: p.x, top: p.y, right: p.x + v.w, bottom: p.y + v.h }, iw, ih))
+}
+
+/// 試験用: 「ドラッグ」のボタンの真ん中（スクリーンの座標）
+pub fn drag_button_on_screen(hwnd: HWND) -> Option<(i32, i32)> {
+    let r = with(hwnd, |e| e.button_rect(Btn::DragOut)).flatten()?;
+    let mut p = POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 };
+    unsafe {
+        let _ = ClientToScreen(hwnd, &mut p);
+    }
+    Some((p.x, p.y))
 }
 
 /// 試験用: 道具と色を選ぶ
