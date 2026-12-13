@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::IDataObject;
-use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY};
+use windows::Win32::System::Ole::{IDropSource, DROPEFFECT_COPY, DROPEFFECT_NONE};
 use windows::Win32::UI::Shell::*;
 
 use crate::image::{self, Image};
@@ -73,10 +73,11 @@ fn data_object(path: &Path) -> windows::core::Result<IDataObject> {
     }
 }
 
-/// ドラッグを始める。マウスのボタンを押している間に呼ぶ。落とすかやめるまで戻らない（その間もメッセージは流れる）
-pub fn run(hwnd: HWND, path: &Path) -> windows::core::Result<()> {
+/// ドラッグを始める。マウスのボタンを押している間に呼ぶ。落とすかやめるまで戻らない（その間もメッセージは流れる）。
+/// 相手が受け取ったら true、やめたら（Esc や、受け取らない所で離したら）false
+pub fn run(hwnd: HWND, path: &Path) -> windows::core::Result<bool> {
     let data = data_object(path)?;
-    unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY).map(|_| ()) }
+    unsafe { SHDoDragDrop(Some(hwnd), &data, None::<&IDropSource>, DROPEFFECT_COPY).map(|e| e != DROPEFFECT_NONE) }
 }
 
 #[cfg(test)]

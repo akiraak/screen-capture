@@ -408,7 +408,8 @@ fn copy(hwnd: HWND) {
     }
 }
 
-/// 「ドラッグ」を押したとき: そのまま動かしたら、いまの画像をファイルとしてドラッグする
+/// 「ドラッグ」を押したとき: そのまま動かしたら、いまの画像をファイルとしてドラッグする。
+/// ドラッグしている間は、編集画面を隠す
 fn drag_file_out(hwnd: HWND) {
     unsafe {
         let mut p = POINT::default();
@@ -422,13 +423,39 @@ fn drag_file_out(hwnd: HWND) {
     let r = copy.map_err(|e| e.to_string()).and_then(|path| unsafe {
         // ドラッグしている間は、この窓には落とせないようにする
         DragAcceptFiles(hwnd, false);
+        // 落とす先にかぶってじゃまになるので、ドラッグしている間は隠す
+        let _ = ShowWindow(hwnd, SW_HIDE);
         let r = drag_out::run(hwnd, &path);
         DragAcceptFiles(hwnd, true);
-        r.map_err(|e| e.to_string())
+        show_after_drag(hwnd, matches!(r, Ok(true)));
+        r.map(|_| ()).map_err(|e| e.to_string())
     });
     set_hover(hwnd, None);
     if let Err(err) = r {
         message(hwnd, &format!("ドラッグで渡せない。\n{}", err), MB_OK | MB_ICONWARNING);
+    }
+}
+
+/// ドラッグのあいだ隠していた編集画面を、また出す。
+/// 渡せたときは、落とした先のウィンドウの後ろに、前面に出さずに出す（落とした先で、そのまま続きができるように）。
+/// やめたときは、元どおり前面に出す
+fn show_after_drag(hwnd: HWND, dropped: bool) {
+    unsafe {
+        if !dropped {
+            let _ = ShowWindow(hwnd, SW_SHOW);
+            win::bring_to_front(hwnd);
+            return;
+        }
+        let mut p = POINT::default();
+        let _ = GetCursorPos(&mut p);
+        let target = GetAncestor(WindowFromPoint(p), GA_ROOT);
+        // 「常に手前」のウィンドウの後ろに入れると、こちらも「常に手前」になることがあるので、そのときは順番を変えない
+        let behind = !target.is_invalid() && target != hwnd && GetWindowLongW(target, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 == 0;
+        if behind {
+            let _ = SetWindowPos(hwnd, Some(target), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        } else {
+            let _ = ShowWindow(hwnd, SW_SHOWNA);
+        }
     }
 }
 

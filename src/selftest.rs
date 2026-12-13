@@ -459,6 +459,8 @@ fn drag_out_to_pattern(hwnd: HWND) -> Result<Image, String> {
     DROPPED.with(|d| *d.borrow_mut() = None);
     let to = (x + PAT_W / 2, y + PAT_H / 2);
     // ドラッグの間は編集画面の処理が戻らないので、別のスレッドからマウスを動かす
+    // ドラッグしている間、編集画面が隠れているか
+    let editor = hwnd.0 as isize;
     let t = std::thread::spawn(move || unsafe {
         let _ = SetCursorPos(from.0, from.1);
         std::thread::sleep(Duration::from_millis(100));
@@ -470,16 +472,25 @@ fn drag_out_to_pattern(hwnd: HWND) -> Result<Image, String> {
             std::thread::sleep(Duration::from_millis(if k == 10 { 3000 } else { 30 }));
         }
         std::thread::sleep(Duration::from_millis(300));
+        let hidden = !IsWindowVisible(HWND(editor as *mut _)).as_bool();
         mouse(MOUSEEVENTF_LEFTUP);
+        hidden
     });
     while !t.is_finished() {
         pump(Duration::from_millis(50));
     }
+    let hidden = t.join().unwrap_or(false);
     pump(Duration::from_millis(500));
     unsafe {
         let _ = DestroyWindow(target);
     }
     let path = DROPPED.with(|d| d.borrow_mut().take()).ok_or("「ドラッグ」で、ファイルが渡らない")?;
+    if !hidden {
+        return Err("「ドラッグ」の間、編集画面が隠れない".into());
+    }
+    if !unsafe { IsWindowVisible(hwnd).as_bool() } {
+        return Err("「ドラッグ」のあと、編集画面が出ない".into());
+    }
     let img = image::load_png(&path).map_err(|e| format!("渡ったファイルを読めない: {}", e));
     if let Some(dir) = path.parent().filter(|_| crate::drag_out::is_copy(&path)) {
         let _ = std::fs::remove_dir_all(dir);
