@@ -10,7 +10,7 @@
 //!   video-proto sync [オプション] <out.mp4> 音と絵のずれ
 //!   video-proto play <mp4>               再生（Media Engine）
 //!
-//! 切り抜きの試作（docs/plans/video-trim.md の Step 2）。画面も音も使わない:
+//! 切り抜きの試作（docs/plans/archive/video-trim.md の Step 2）。画面も音も使わない:
 //!   video-proto cuttest [--size 幅x高さ] [--secs 秒] [--noproc] [--bitrate 倍] [--keep]
 //!                                        試験用の動画を一時フォルダーに作り、切り抜いて、確かめる（--keep が無ければ消す）
 //!   video-proto mkcut <out.mp4> [--size 幅x高さ] [--secs 秒] [--mem]   試験用の動画だけを作る

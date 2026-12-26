@@ -54,7 +54,7 @@ WSL から動かす。`scripts/cargo.sh` が Windows 側の cargo を呼び、�
 - GitHub Actions（`.github/workflows/build.yml`）: main への push で、単体の試験と配布用のビルドをする。新しい版を出すときは、`Cargo.toml` の版を上げて push し、同じ版のタグ（`v0.1.3` の形）を push すると、exe の付いた下書きの Release ができる。説明を書いて公開するのは手で行う
 - アイコン: `assets/screen-capture.ico` を `build.rs` が exe に入れる。絵を変えるときは `scripts/gen-icon.py`（Pillow が要る）を直して流す
 - 単体の試験: `scripts/cargo.sh test --release`
-- ビルドを速い PC に頼む（2026-12-25。入れた経緯と測った秒は `docs/plans/video-trim.md` の「ビルドを速い PC に頼む」）: PC ごとの値があるときだけ、`scripts/cargo.sh` と `prototypes/video/build.sh` は、作業ツリーを速い PC に送って、そこで組み、`build` でできた exe をいつもの場所に持ち帰る。値が無ければ、いつもその PC で組む（中身は `scripts/cargo-common.sh`）
+- ビルドを速い PC に頼む（2026-12-25。入れた経緯と測った秒は `docs/plans/archive/video-trim.md` の「ビルドを速い PC に頼む」）: PC ごとの値があるときだけ、`scripts/cargo.sh` と `prototypes/video/build.sh` は、作業ツリーを速い PC に送って、そこで組み、`build` でできた exe をいつもの場所に持ち帰る。値が無ければ、いつもその PC で組む（中身は `scripts/cargo-common.sh`）
   - PC ごとの値: 環境変数か、リポジトリの直下の `.env`（git に入れない。形は `.env.example`）の `SCREEN_CAPTURE_BUILD_HOST`（頼む先）と `SCREEN_CAPTURE_BUILD_TOOL`（運ぶ道具のパス）。**PC の名前と道具の場所は、リポジトリに書かない**（書くのは `CLAUDE.local.md`）
   - 頼むのは `build`・`test`・`check`・`clippy` だけ。`--target` を付けたもの、`scripts/release.sh`、Arm64 の PC では、その PC で組む。頼まずに組むときは `scripts/cargo.sh -Local build --release`
   - 頼む先に入れないときは、わけを出して止まる（黙ってその PC で組まない）
