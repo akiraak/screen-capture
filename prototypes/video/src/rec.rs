@@ -77,10 +77,10 @@ pub fn fit(r: RECT, mon: RECT) -> RECT {
     RECT { left, top, right: right - (right - left) % 2, bottom: bottom - (bottom - top) % 2 }
 }
 
-struct GpuPath {
-    allocator: IMFVideoSampleAllocatorEx,
+pub struct GpuPath {
+    pub allocator: IMFVideoSampleAllocatorEx,
     /// 自分で色を変えるとき
-    converter: Option<Converter>,
+    pub converter: Option<Converter>,
 }
 
 /// stop が true になるまで録る（呼んだスレッドで動く）
@@ -257,7 +257,7 @@ pub fn record(o: &Options, stop: Arc<AtomicBool>) -> Res<Stats> {
 }
 
 /// GPU の上のテクスチャを入れるサンプルの置き場。使い終わったものを使い回す
-fn allocator(manager: &IMFDXGIDeviceManager, w: u32, h: u32, fps: u32, input: Input) -> Result<IMFVideoSampleAllocatorEx> {
+pub fn allocator(manager: &IMFDXGIDeviceManager, w: u32, h: u32, fps: u32, input: Input) -> Result<IMFVideoSampleAllocatorEx> {
     unsafe {
         let mut p = std::ptr::null_mut();
         MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut p)?;
@@ -275,7 +275,7 @@ fn allocator(manager: &IMFDXGIDeviceManager, w: u32, h: u32, fps: u32, input: In
     }
 }
 
-fn gpu_sample(gpu: &Gpu, g: &GpuPath, current: &ID3D11Texture2D) -> Result<IMFSample> {
+pub fn gpu_sample(gpu: &Gpu, g: &GpuPath, current: &ID3D11Texture2D) -> Result<IMFSample> {
     unsafe {
         let sample = g.allocator.AllocateSample()?;
         let buf = sample.GetBufferByIndex(0)?;

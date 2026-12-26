@@ -10,12 +10,20 @@
 //!   video-proto sync [オプション] <out.mp4> 音と絵のずれ
 //!   video-proto play <mp4>               再生（Media Engine）
 //!
+//! 切り抜きの試作（docs/plans/video-trim.md の Step 2）。画面も音も使わない:
+//!   video-proto cuttest [--size 幅x高さ] [--secs 秒] [--noproc] [--bitrate 倍] [--keep]
+//!                                        試験用の動画を一時フォルダーに作り、切り抜いて、確かめる（--keep が無ければ消す）
+//!   video-proto mkcut <out.mp4> [--size 幅x高さ] [--secs 秒] [--mem]   試験用の動画だけを作る
+//!   video-proto playrange                範囲の中の再生（終了で止める）。画面の右下に、試験用の動画の小さいウィンドウを 1 分半ほど出す（音は出さない）
+//!
 //! 画面を録るが、できた MP4 は指定した場所にだけ書く。リポジトリには入れないこと。
 
 mod audio;
 mod common;
+mod cut;
 mod mp4;
 mod player;
+mod range;
 mod rec;
 mod testwin;
 mod wgc;
@@ -58,6 +66,22 @@ fn main() {
         Some("strip") => strip(Path::new(&args[1]), Path::new(&args[2])),
         Some("sync") => sync(&args[1..]),
         Some("analyze") => analyze(Path::new(&args[1])),
+        Some("cuttest") => cut_test(&args[1..]),
+        Some("mkcut") => mk_cut(&args[1..]),
+        Some("playrange") => {
+            // 編集画面と同じく、画面のスレッド（STA）で動かす
+            std::thread::spawn(move || -> Res<()> {
+                mp4::startup()?;
+                let dir = std::env::temp_dir().join("video-proto");
+                std::fs::create_dir_all(&dir)?;
+                let ok = range::run(&dir)?;
+                println!("{}", if ok { "OK" } else { "NG" });
+                Ok(())
+            })
+            .join()
+            .unwrap()
+        }
+        Some("dumpframe") => dump_frame(Path::new(&args[1]), args[2].parse().unwrap_or(0), Path::new(&args[3])),
         Some("play") => {
             // 編集画面と同じく、画面のスレッド（STA）で動かす
             let p = PathBuf::from(&args[1]);
@@ -710,5 +734,126 @@ fn analyze(path: &Path) -> Res<()> {
     } else {
         println!("数が合わない（絵 {}、音 {}）", flashes.len(), tones.len());
     }
+    Ok(())
+}
+
+fn size_opt(args: &[String], default: (u32, u32)) -> (u32, u32) {
+    match opt(args, "--size").map(|s| s.split('x').filter_map(|p| p.parse().ok()).collect::<Vec<u32>>()) {
+        Some(v) if v.len() == 2 => (v[0], v[1]),
+        _ => default,
+    }
+}
+
+fn mk_cut(args: &[String]) -> Res<()> {
+    mp4::startup()?;
+    let path = PathBuf::from(args.first().ok_or("出力のパスが無い")?);
+    let (w, h) = size_opt(args, (640, 360));
+    let secs: f64 = opt(args, "--secs").and_then(|s| s.parse().ok()).unwrap_or(10.0);
+    let enc = cut::make(&path, w, h, secs, !flag(args, "--mem"))?;
+    println!("作った: {}x{}、{} 秒、エンコーダー {}", w, h, secs, enc);
+    println!("  {}", cut::structure(&path)?);
+    Ok(())
+}
+
+/// 切り抜きをまとめて試す。試験用の動画を一時フォルダーに作り、終わったら消す
+fn cut_test(args: &[String]) -> Res<()> {
+    mp4::startup()?;
+    let dir = std::env::temp_dir().join("video-proto");
+    std::fs::create_dir_all(&dir)?;
+    let (w, h) = size_opt(args, (322, 242));
+    let secs: f64 = opt(args, "--secs").and_then(|s| s.parse().ok()).unwrap_or(10.0);
+    let scale: f64 = opt(args, "--bitrate").and_then(|s| s.parse().ok()).unwrap_or(1.0);
+    let processing = !flag(args, "--noproc");
+    let src = dir.join("cut-src.mp4");
+    let t = Instant::now();
+    let enc = cut::make(&src, w, h, secs, true)?;
+    println!("試験用の動画: {}x{}、{} 秒、{} バイト、作るのに {:.1} 秒、エンコーダー {}", w, h, secs, std::fs::metadata(&src)?.len(), t.elapsed().as_secs_f64(), enc);
+    println!("  {}", cut::structure(&src)?);
+    println!("  色の決まり: {}", cut::color_info(&src)?);
+    let hns = |s: f64| (s * 1e7).round() as i64;
+    let (a, b, all) = (secs * 0.235, secs * 0.752, secs + 1.0);
+    // （名前、開始、終了、圧縮し直す、GPU の上で、音を残す）
+    let cases = [
+        ("終わりだけを切る（そのまま写す）", 0.0, b, false, false, true),
+        ("開始と終了を切る（圧縮し直す。GPU の上でつなぐ）", a, b, true, true, true),
+        ("開始と終了を切る（圧縮し直す。メモリーを通す）", a, b, true, false, true),
+        ("開始だけを切って、音も消す（圧縮し直す）", a, all, true, true, false),
+        ("音を消すだけ（そのまま写す）", 0.0, all, false, false, false),
+    ];
+    let mut ok = true;
+    for (k, (name, start, end, reencode, on_gpu, keep_audio)) in cases.iter().enumerate() {
+        println!("[{}] {}: {:.3}〜{:.3} 秒", k + 1, name, start, end.min(secs));
+        let dst = dir.join(format!("cut-{}.mp4", k + 1));
+        let o = cut::CutOptions { start: hns(*start), end: hns(*end), reencode: *reencode, on_gpu: *on_gpu, keep_audio: *keep_audio, processing, bitrate_scale: scale };
+        match cut::cut(&src, &dst, &o) {
+            Ok(st) => {
+                let len = (st.vend - st.t0) as f64 / 1e7;
+                println!(
+                    "    書いた: {:.2} 秒（残した長さ {:.2} 秒の {:.1} 倍の速さ）、絵 {} コマ、音 {} かたまり、{} バイト、エンコーダー {}{}",
+                    st.secs,
+                    len,
+                    len / st.secs.max(1e-9),
+                    st.frames,
+                    st.audio,
+                    std::fs::metadata(&dst)?.len(),
+                    st.encoder,
+                    if *reencode { format!("、復号した大きさ {}x{}、ビット レート {} kbps", st.decoded.0, st.decoded.1, st.bitrate / 1000) } else { String::new() }
+                );
+                println!("    {}", cut::structure(&dst)?);
+                println!("    色の決まり: {}", cut::color_info(&dst)?);
+                match cut::check(&src, &dst, &cut::CheckOptions { start: hns(*start), end: hns(*end), copied: !*reencode, expect_audio: *keep_audio }) {
+                    Ok(good) => ok &= good,
+                    Err(e) => {
+                        println!("    NG 確かめられない: {}", e);
+                        ok = false;
+                    }
+                }
+            }
+            Err(e) => {
+                println!("    NG 切り抜けない: {}", e);
+                ok = false;
+            }
+        }
+        if !flag(args, "--keep") {
+            let _ = std::fs::remove_file(&dst);
+        }
+    }
+    if flag(args, "--keep") {
+        println!("残した: {}", dir.display());
+    } else {
+        let _ = std::fs::remove_file(&src);
+    }
+    println!("{}", if ok { "OK: 切り抜きは、指したとおり" } else { "NG" });
+    Ok(())
+}
+
+/// 動画の n 番目（0 から）のコマを、BMP に書く（試験用の動画を目で見るため）
+fn dump_frame(path: &Path, n: usize, out: &Path) -> Res<()> {
+    mp4::startup()?;
+    let mut k = 0;
+    let mut got: Option<(u32, u32, Vec<u8>)> = None;
+    mp4::decode_video(path, |_, w, h, px| {
+        if k == n {
+            got = Some((w, h, px.to_vec()));
+        }
+        k += 1;
+        k <= n
+    })?;
+    let (w, h, px) = got.ok_or("そのコマが無い")?;
+    let mut f = Vec::new();
+    let size = 54 + px.len() as u32;
+    f.extend_from_slice(b"BM");
+    f.extend_from_slice(&size.to_le_bytes());
+    f.extend_from_slice(&[0; 4]);
+    f.extend_from_slice(&54u32.to_le_bytes());
+    f.extend_from_slice(&40u32.to_le_bytes());
+    f.extend_from_slice(&(w as i32).to_le_bytes());
+    f.extend_from_slice(&(-(h as i32)).to_le_bytes());
+    f.extend_from_slice(&1u16.to_le_bytes());
+    f.extend_from_slice(&32u16.to_le_bytes());
+    f.extend_from_slice(&[0; 24]);
+    f.extend_from_slice(&px);
+    std::fs::write(out, f)?;
+    println!("書いた: {}x{}", w, h);
     Ok(())
 }

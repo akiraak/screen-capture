@@ -14,11 +14,11 @@ pub fn startup() -> Result<()> {
     unsafe { MFStartup(MF_VERSION, MFSTARTUP_FULL) }
 }
 
-fn pack(a: u32, b: u32) -> u64 {
+pub fn pack(a: u32, b: u32) -> u64 {
     ((a as u64) << 32) | b as u64
 }
 
-fn attributes() -> Result<IMFAttributes> {
+pub fn attributes() -> Result<IMFAttributes> {
     unsafe {
         let mut a = None;
         MFCreateAttributes(&mut a, 4)?;
@@ -299,7 +299,7 @@ fn open_reader(path: &Path, processing: bool) -> Result<IMFSourceReader> {
 }
 
 /// ストリームの番号と種類（絵か音か）を並べる
-fn streams(reader: &IMFSourceReader) -> Vec<(u32, IMFMediaType, bool)> {
+pub fn streams(reader: &IMFSourceReader) -> Vec<(u32, IMFMediaType, bool)> {
     let mut v = Vec::new();
     unsafe {
         for i in 0.. {
@@ -316,7 +316,7 @@ fn streams(reader: &IMFSourceReader) -> Vec<(u32, IMFMediaType, bool)> {
 }
 
 /// サンプルを 1 つ読む。終わりなら None。返すのは（時刻、サンプル、読んだストリームの番号）
-fn read(reader: &IMFSourceReader, stream: u32) -> Result<Option<(i64, Option<IMFSample>, u32)>> {
+pub fn read(reader: &IMFSourceReader, stream: u32) -> Result<Option<(i64, Option<IMFSample>, u32)>> {
     unsafe {
         let (mut actual, mut flags, mut time, mut sample) = (0u32, 0u32, 0i64, None);
         reader.ReadSample(stream, 0, Some(&mut actual), Some(&mut flags), Some(&mut time), Some(&mut sample))?;
