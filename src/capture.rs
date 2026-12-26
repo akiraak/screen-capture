@@ -120,6 +120,43 @@ pub fn reserve_video(dir: &Path) -> io::Result<PathBuf> {
     Ok(create_unique(dir, now(), "mp4")?.0)
 }
 
+/// 編集した動画の名前: 元の名前の後ろに ` edit` を付ける。同じ名前があれば ` edit (2)` …
+/// 編集したものを、もう一度編集しても、` edit` は重ねない
+pub fn edited_name(name: &str, n: u32) -> String {
+    let (stem, ext) = match name.rfind('.') {
+        Some(i) if i > 0 => (&name[..i], &name[i..]),
+        _ => (name, ""),
+    };
+    // 終わりの ` edit` と ` edit (数字)` を取る
+    let mut base = stem;
+    if let Some(i) = stem.rfind(" edit") {
+        let rest = &stem[i + 5..];
+        let numbered = rest.strip_prefix(" (").and_then(|r| r.strip_suffix(')')).is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if i > 0 && (rest.is_empty() || numbered) {
+            base = &stem[..i];
+        }
+    }
+    if n <= 1 {
+        format!("{} edit{}", base, ext)
+    } else {
+        format!("{} edit ({}){}", base, n, ext)
+    }
+}
+
+/// 編集した動画を置く名前を、元の動画と同じフォルダーに取っておく（空のファイルを作る。まだ無い名前で）
+pub fn reserve_edited(orig: &Path) -> io::Result<PathBuf> {
+    let name = orig.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for n in 1..1000 {
+        let path = orig.with_file_name(edited_name(&name, n));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::new(io::ErrorKind::AlreadyExists, "同じ名前のファイルが多すぎる"))
+}
+
 fn save_png_at(s: &Shot, dir: &Path, t: (u16, u16, u16, u16, u16, u16)) -> io::Result<PathBuf> {
     let (path, f) = create_unique(dir, t, "png")?;
     if let Err(e) = write_png(s, f) {
@@ -158,6 +195,42 @@ mod tests {
         assert_eq!(file_name(t, 2, "png"), "2026-12-05 090307 (2).png");
         assert_eq!(file_name(t, 1, "mp4"), "2026-12-05 090307.mp4");
         assert_eq!(file_name(t, 3, "mp4"), "2026-12-05 090307 (3).mp4");
+    }
+
+    #[test]
+    fn edited_names() {
+        assert_eq!(edited_name("2026-12-25 101500.mp4", 1), "2026-12-25 101500 edit.mp4");
+        assert_eq!(edited_name("2026-12-25 101500.mp4", 2), "2026-12-25 101500 edit (2).mp4");
+        // 編集したものを、もう一度編集しても、重ねない
+        assert_eq!(edited_name("2026-12-25 101500 edit.mp4", 1), "2026-12-25 101500 edit.mp4");
+        assert_eq!(edited_name("2026-12-25 101500 edit.mp4", 2), "2026-12-25 101500 edit (2).mp4");
+        assert_eq!(edited_name("2026-12-25 101500 edit (2).mp4", 3), "2026-12-25 101500 edit (3).mp4");
+        // 同じ秒の 2 つ目の動画
+        assert_eq!(edited_name("2026-12-25 101500 (2).mp4", 1), "2026-12-25 101500 (2) edit.mp4");
+        // 日付の形でない名前、拡張子の無い名前、ほかの語が続く名前
+        assert_eq!(edited_name("デモ.mp4", 1), "デモ edit.mp4");
+        assert_eq!(edited_name("clip", 2), "clip edit (2)");
+        assert_eq!(edited_name("my edits.mp4", 1), "my edits edit.mp4");
+        assert_eq!(edited_name("a edit (x).mp4", 1), "a edit (x) edit.mp4");
+        assert_eq!(edited_name(" edit.mp4", 1), " edit edit.mp4");
+    }
+
+    #[test]
+    fn edited_file_is_next_to_the_original_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("screen-capture-test-edit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let orig = dir.join("2026-12-25 101500.mp4");
+        std::fs::write(&orig, b"x").unwrap();
+        let a = reserve_edited(&orig).unwrap();
+        let b = reserve_edited(&orig).unwrap();
+        // 編集したものから作っても、続きの番号になる
+        let c = reserve_edited(&a).unwrap();
+        assert_eq!(a, dir.join("2026-12-25 101500 edit.mp4"));
+        assert_eq!(b, dir.join("2026-12-25 101500 edit (2).mp4"));
+        assert_eq!(c, dir.join("2026-12-25 101500 edit (3).mp4"));
+        assert_eq!(std::fs::read(&orig).unwrap(), b"x");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

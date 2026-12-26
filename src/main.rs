@@ -17,6 +17,7 @@ mod overlay;
 mod rec_ui;
 mod recorder;
 mod selftest;
+mod selftest_cut;
 mod selftest_video;
 mod settings;
 mod settings_ui;
@@ -51,11 +52,11 @@ fn main() {
             }
             selftest::register_class();
             // 選び方: --no-video（動画を試さない）、--audio-device <番号>（試験の音を、その再生デバイスに消音で鳴らす）、
-            // --no-input（マウスとキーを動かす試験を飛ばす）
+            // --no-input（マウスとキーを動かす試験を飛ばす）、--no-record（録画の試験を飛ばす。試験の音が鳴らない）
             let args: Vec<String> = std::env::args().skip(2).collect();
             let has = |name: &str| args.iter().any(|a| a == name);
             let device = args.iter().position(|a| a == "--audio-device").and_then(|i| args.get(i + 1)).and_then(|n| n.parse().ok());
-            let options = selftest::Options { video: !has("--no-video"), audio_device: device, input: !has("--no-input") };
+            let options = selftest::Options { video: !has("--no-video"), audio_device: device, input: !has("--no-input"), record: !has("--no-record") };
             std::process::exit(if selftest::run(options) { 0 } else { 1 });
         }
         arg => {

@@ -520,6 +520,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         // ログオフやシャットダウン: 動画を閉じてから終わる
         WM_ENDSESSION if wp.0 != 0 => {
+            video_editor::stop_jobs();
             finish_recording(hwnd, false);
             LRESULT(0)
         }
@@ -572,6 +573,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             // 録画中なら、動画を閉じる
             with_app(|a| a.rec.iter_mut().for_each(|r| r.quit = false));
             finish_recording(hwnd, false);
+            // 動画を書き出している途中の編集画面があれば、やめさせる（書きかけのファイルを残さない）
+            video_editor::stop_jobs();
             let _ = WTSUnRegisterSessionNotification(hwnd);
             unregister_keys(hwnd);
             remove_tray(hwnd);

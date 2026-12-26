@@ -5,11 +5,15 @@
 //! - 範囲選択: ドラッグ、ウィンドウの縁、モニターの端で、録る四角が合うか。小さすぎる範囲を選べないか
 //! - 録画: MP4 の大きさ・長さ・コマの数、絵の位置がずれていないか、赤い枠が写っていないか。いちばん小さい範囲を録れるか
 //! - 音: 試験の音が入っているか、絵と合っているか（音と同時に、試験用の画面を白くする）
-//! - 動画の編集画面: 再生、位置のバー、音を消して保存、ドラッグで渡す
+//! - 動画の編集画面: 再生、位置のバー、音を消して別のファイルに保存、ドラッグで渡す
+//! - 切り抜き: `selftest_cut.rs`（作った動画を切り抜いて確かめる。画面も PC の音も使わない）
+//! - 切り抜きの画面: 作った動画を編集画面で開いて、つまみ、キー、範囲の中の再生、保存、やめる、ドラッグの写しを見る
+//!   （マウスとキーを動かす。再生の音は出さない）
 //!
 //! 試験の音は、既定の再生デバイスから鳴る。`--audio-device <番号>` を付けると、その再生デバイスを消音にして鳴らす
 //! （使っていないデバイスを選べば、聞いている音をじゃましない）。
 //! `--no-input` を付けると、マウスとキーを動かす試験（範囲選択、編集画面）を飛ばす。
+//! `--no-record` を付けると、録画の試験を飛ばす（試験の音が鳴らない。切り抜きだけを見る）。
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,7 +28,7 @@ use crate::audio::{self, Tone};
 use crate::mp4::{self, AUDIO_RATE};
 use crate::recorder::{self, Outcome, Recording, Request};
 use crate::selftest::{dpi_at, frame_thickness, key, monitors, mouse, pattern_px, pump, run_steps, set_flash, show_pattern, Step, PAT_H, PAT_W, VIDEO_FRAME_BGR};
-use crate::{capture, overlay, rec_ui, video_editor, win};
+use crate::{capture, overlay, rec_ui, selftest_cut, video_editor, win};
 
 pub struct Options {
     /// 動画の試験をするか
@@ -33,6 +37,8 @@ pub struct Options {
     pub audio_device: Option<usize>,
     /// マウスとキーを動かす試験もするか。false なら、取り込みと録画と音だけを見る（PC を使っている最中でも流せる）
     pub input: bool,
+    /// 録画の試験（試験用の画面を録る。試験の音が鳴る）もするか。false なら、動画は、切り抜きだけを見る
+    pub record: bool,
 }
 
 /// 試験の音の高さ
@@ -574,26 +580,27 @@ fn editor_test(ctx: &Ctx, sample: &Path, near: POINT) -> Result<String, String> 
         if std::fs::read(&path).map_err(|e| e.to_string())? != before_bytes {
             return Err("「ドラッグ」で渡したら、元のファイルが変わった".into());
         }
-        // Ctrl+S で保存: 音のトラックが無くなり、絵はそのまま
+        // Ctrl+S で保存: 別のファイル（名前に edit が付く）ができて、編集画面はそれに切り替わる。
+        // できたファイルは、音のトラックが無く、絵はそのまま。元のファイルは変わらない
+        let saved = ctx.dir.join("editor edit.mp4");
         win::bring_to_front(hwnd);
         pump(Duration::from_millis(100));
         key(VK_CONTROL, false);
         key(VIRTUAL_KEY(b'S' as u16), false);
         key(VIRTUAL_KEY(b'S' as u16), true);
         key(VK_CONTROL, true);
-        if !wait(Duration::from_secs(10), || status().is_ok_and(|s| !s.has_audio && !s.dirty && s.duration > 0.0)) {
-            return Err(format!("保存されない: {:?}", status()?));
+        if !wait(Duration::from_secs(15), || status().is_ok_and(|s| s.path == saved && !s.busy && !s.has_audio && !s.dirty && s.duration > 0.0)) {
+            return Err(format!("保存しても、別のファイル（{}）に切り替わらない: {:?}", saved.display(), status()?));
         }
-        let after = mp4::inspect(&path).map_err(|e| format!("保存した動画を読めない: {}", e.message()))?;
+        let after = mp4::inspect(&saved).map_err(|e| format!("保存した動画を読めない: {}", e.message()))?;
         if after.has_audio {
             return Err("保存しても、音のトラックが残っている".into());
         }
         if after.video_samples != before.video_samples {
             return Err("保存したら、絵が変わった（圧縮し直している）".into());
         }
-        // 保存のあとも、同じ位置で再生できる
-        if !wait(Duration::from_secs(5), || status().is_ok_and(|s| (s.position - half).abs() < 0.3 && s.error.is_none())) {
-            return Err(format!("保存のあと、元の位置に戻らない: {:?}", status()?));
+        if std::fs::read(&path).map_err(|e| e.to_string())? != before_bytes {
+            return Err("保存したら、元のファイルが変わった".into());
         }
         // 音の無い動画では、「音を消す」は押せない
         click(video_editor::button_on_screen(hwnd, "mute").ok_or("「音を消す」の位置がわからない")?);
@@ -604,7 +611,7 @@ fn editor_test(ctx: &Ctx, sample: &Path, near: POINT) -> Result<String, String> 
         if !leftovers.is_empty() {
             return Err(format!("書きかけのファイルが残っている: {:?}", leftovers));
         }
-        Ok(format!("最初のコマが出る（色の差 {:.1}）、ウィンドウを広げてもずれない、再生、位置のバー、音を消して保存（絵はそのまま）、ドラッグで渡すのも OK", shown.1))
+        Ok(format!("最初のコマが出る（色の差 {:.1}）、ウィンドウを広げてもずれない、再生、位置のバー、音を消して別のファイルに保存（絵はそのまま、元は変わらない）、ドラッグで渡すのも OK", shown.1))
     })();
     unsafe {
         let _ = PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
@@ -617,6 +624,431 @@ fn editor_test(ctx: &Ctx, sample: &Path, near: POINT) -> Result<String, String> 
         return result.and(Err("編集画面が閉じない（保存していない変更が残っている）".into()));
     }
     result
+}
+
+/// 矢印のキーを送る（テンキーの矢印と取り違えられて、Shift が外れないように、拡張キーの印を付ける）
+fn arrow(vk: VIRTUAL_KEY, up: bool) {
+    let flags = KEYEVENTF_EXTENDEDKEY | if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) };
+    let inp = INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: vk, dwFlags: flags, ..Default::default() } } };
+    unsafe {
+        SendInput(&[inp], std::mem::size_of::<INPUT>() as i32);
+    }
+}
+
+/// マウスで、from から to へドラッグする
+fn drag(from: (i32, i32), to: (i32, i32)) {
+    unsafe {
+        let _ = SetCursorPos(from.0, from.1);
+    }
+    pump(Duration::from_millis(120));
+    mouse(MOUSEEVENTF_LEFTDOWN);
+    pump(Duration::from_millis(100));
+    for k in 1..=12 {
+        unsafe {
+            let _ = SetCursorPos(from.0 + (to.0 - from.0) * k / 12, from.1 + (to.1 - from.1) * k / 12);
+        }
+        pump(Duration::from_millis(30));
+    }
+    pump(Duration::from_millis(150));
+    mouse(MOUSEEVENTF_LEFTUP);
+    pump(Duration::from_millis(250));
+}
+
+/// 見た目を確かめるための絵: 環境変数 SCREEN_CAPTURE_SELFTEST_SHOTS にフォルダーがあれば、編集画面のウィンドウだけを撮って、そこに置く。
+/// 写るのは、試験用の動画を開いた編集画面だけ。ふだんは何も保存しない
+fn snap(hwnd: HWND, name: &str) {
+    let Some(dir) = std::env::var_os("SCREEN_CAPTURE_SELFTEST_SHOTS") else { return };
+    pump(Duration::from_millis(250));
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetClientRect(hwnd, &mut r);
+        let mut p = POINT::default();
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p);
+        r = rc(p.x, p.y, p.x + r.right, p.y + r.bottom);
+    }
+    if let Ok(shot) = capture::capture(r) {
+        if let Ok(f) = std::fs::File::create(Path::new(&dir).join(format!("{}.png", name))) {
+            let _ = capture::write_png(&shot, f);
+        }
+    }
+}
+
+/// 編集画面に出ている、試験用の動画のコマの番号
+fn shown_frame(hwnd: HWND) -> Option<i64> {
+    let (vr, _, _) = video_editor::view_on_screen(hwnd)?;
+    let shot = capture::capture(vr).ok()?;
+    selftest_cut::frame_number(&shot.px, shot.w)
+}
+
+/// 動画の編集画面の切り抜き: つまみ、キー、範囲の中の再生、ドラッグで渡す写し、別のファイルへの保存、やめる。
+/// コマごとに番号の入った試験用の動画を使う。PC の音は出さない
+fn trim_test(dir: &Path, near: POINT) -> Result<String, String> {
+    use video_editor::Trim;
+    let path = dir.join("trim.mp4");
+    let count = selftest_cut::SECS * selftest_cut::FPS;
+    selftest_cut::make(&path, selftest_cut::W, selftest_cut::H, count).map_err(|e| format!("試験用の動画を作れない: {}", e))?;
+    let before = std::fs::read(&path).map_err(|e| e.to_string())?;
+    video_editor::set_silent(true);
+    let hwnd = video_editor::open(&path, Some(near))?;
+    let status = || video_editor::status(hwnd).ok_or("編集画面の様子がわからない".to_string());
+    // n 番のコマが出るまで待つ
+    let shown = |want: i64, what: &str| -> Result<(), String> {
+        let mut got = None;
+        if wait(Duration::from_secs(4), || {
+            got = shown_frame(hwnd);
+            got == Some(want)
+        }) {
+            Ok(())
+        } else {
+            Err(format!("{}: {} 番のコマが出ていない（出ているのは {:?}）", what, want, got))
+        }
+    };
+    // 出ているコマが、変わらなくなるまで待って、その番号を返す
+    let settled = |what: &str| -> Result<i64, String> {
+        let (mut last, mut since) = (None, Instant::now());
+        let from = Instant::now();
+        while from.elapsed() < Duration::from_secs(4) {
+            let now = shown_frame(hwnd);
+            if now != last {
+                (last, since) = (now, Instant::now());
+            } else if now.is_some() && since.elapsed() > Duration::from_millis(350) {
+                break;
+            }
+            pump(Duration::from_millis(20));
+        }
+        last.ok_or(format!("{}: コマの番号を読めない", what))
+    };
+    let front = || {
+        win::bring_to_front(hwnd);
+        pump(Duration::from_millis(120));
+    };
+    let press = |vk: VIRTUAL_KEY| {
+        key(vk, false);
+        key(vk, true);
+        pump(Duration::from_millis(200));
+    };
+    let step = |vk: VIRTUAL_KEY, shift: bool| {
+        if shift {
+            key(VK_SHIFT, false);
+        }
+        arrow(vk, false);
+        arrow(vk, true);
+        if shift {
+            key(VK_SHIFT, true);
+        }
+        pump(Duration::from_millis(200));
+    };
+    let ctrl_s = || {
+        key(VK_CONTROL, false);
+        key(VIRTUAL_KEY(b'S' as u16), false);
+        key(VIRTUAL_KEY(b'S' as u16), true);
+        key(VK_CONTROL, true);
+        pump(Duration::from_millis(50));
+    };
+    let handle = |name: &str| video_editor::handle_on_screen(hwnd, name).ok_or(format!("つまみ（{}）の位置がわからない", name));
+    let at = |f: f64| video_editor::seek_on_screen(hwnd, f).ok_or("位置のバーの位置がわからない".to_string());
+    let button = |name: &str| video_editor::button_on_screen(hwnd, name).ok_or(format!("ボタン（{}）の位置がわからない", name));
+    let unchanged = |what: &str| -> Result<(), String> {
+        if std::fs::read(&path).map_err(|e| e.to_string())? != before {
+            return Err(format!("{}、元のファイルが変わった", what));
+        }
+        Ok(())
+    };
+    let tmp_files = || -> Vec<String> { std::fs::read_dir(dir).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.ends_with(".tmp")).collect()).unwrap_or_default() };
+
+    let mut notes: Vec<String> = Vec::new();
+    let result = (|| -> Result<(), String> {
+        if !wait(Duration::from_secs(10), || status().is_ok_and(|s| s.duration > 0.0 || s.error.is_some())) {
+            return Err("動画が読み込まれない".into());
+        }
+        let s = status()?;
+        if let Some(e) = s.error {
+            return Err(e);
+        }
+        if s.trim != Trim::whole(count) || (s.frame * selftest_cut::FPS as f64 - 1.0).abs() > 1e-3 || s.dirty {
+            return Err(format!("開いたときの範囲が「切らない」でない: {:?}", s));
+        }
+        let (vr, vw, vh) = video_editor::view_on_screen(hwnd).ok_or("表示の位置がわからない")?;
+        if size(&vr) != (vw, vh) {
+            return Err(format!("等倍で表示されていない（{}x{} を {:?} に表示）", vw, vh, size(&vr)));
+        }
+        shown(0, "開いたとき")?;
+        // 位置のバーの 1 ピクセルが、何コマか。マウスで指した所との差は、つまみの幅の分まで許す
+        let px = (at(1.0)?.0 - at(0.0)?.0).max(1) as f64;
+        let tol = (count as f64 / px * 5.0).ceil() as i64 + 2;
+
+        // 変更が無いときは、Ctrl+S を押しても、何も作らない
+        front();
+        ctrl_s();
+        pump(Duration::from_millis(600));
+        let s = status()?;
+        if s.busy || s.path != path || dir.join("trim edit.mp4").exists() {
+            return Err(format!("変更が無いのに、保存でファイルができた: {:?}", s));
+        }
+
+        // 1. 開始のつまみを 25% へ: 動画は、開始のコマを出す
+        drag(handle("start")?, at(0.25)?);
+        let s = status()?;
+        if (s.trim.first - count / 4).abs() > tol || s.trim.last != count - 1 || !s.dirty || s.playing {
+            return Err(format!("開始のつまみが、指した所（{} 番のあたり）に動かない: {:?}", count / 4, s));
+        }
+        shown(s.trim.first, "開始のつまみを動かしたとき")?;
+        // 2. 終了のつまみを 75% へ: 動画は、終了のコマを出す
+        drag(handle("end")?, at(0.75)?);
+        let s = status()?;
+        if (s.trim.last - (count * 3 / 4 - 1)).abs() > tol {
+            return Err(format!("終了のつまみが、指した所（{} 番のあたり）に動かない: {:?}", count * 3 / 4 - 1, s));
+        }
+        shown(s.trim.last, "終了のつまみを動かしたとき")?;
+        snap(hwnd, "trim-1-handles");
+        // 3. 終了を、開始より左へ: いちばん短い長さ（0.1 秒 = 3 コマ）で止まる
+        let first = s.trim.first;
+        drag(handle("end")?, (at(0.0)?.0 - 60, at(0.0)?.1));
+        let s = status()?;
+        if (s.trim.first, s.trim.last) != (first, first + 2) {
+            return Err(format!("終了のつまみが、開始を越えた、または止まる所が違う（{} 番で止まるはず）: {:?}", first + 2, s.trim));
+        }
+        shown(first + 2, "終了を、開始の所まで動かしたとき")?;
+        // つまみが重なっていても、終了をつかめる
+        drag(handle("end")?, at(0.75)?);
+        let s = status()?;
+        if s.trim.first != first || (s.trim.last - (count * 3 / 4 - 1)).abs() > tol {
+            return Err(format!("重なったつまみから、終了をつかめない: {:?}", s.trim));
+        }
+
+        // 4. キー: ← → で 1 コマ、Shift を押しながらで 1 秒。I で開始、O で終了
+        click(at(0.3)?);
+        front();
+        let n0 = settled("位置のバーを押したとき")?;
+        if (n0 - count * 3 / 10).abs() > tol {
+            return Err(format!("位置のバーの 30% を押して、{} 番が出た", n0));
+        }
+        step(VK_RIGHT, false);
+        shown(n0 + 1, "→ を押したとき")?;
+        step(VK_RIGHT, true);
+        shown(n0 + 31, "Shift+→ を押したとき")?;
+        step(VK_LEFT, false);
+        shown(n0 + 30, "← を押したとき")?;
+        step(VK_LEFT, true);
+        shown(n0, "Shift+← を押したとき")?;
+        press(VIRTUAL_KEY(b'I' as u16));
+        if status()?.trim.first != n0 {
+            return Err(format!("I で、いまの位置（{} 番）が開始にならない: {:?}", n0, status()?.trim));
+        }
+        click(at(0.6)?);
+        front();
+        let n1 = settled("位置のバーを押したとき")?;
+        press(VIRTUAL_KEY(b'O' as u16));
+        if status()?.trim.last != n1 {
+            return Err(format!("O で、いまの位置（{} 番）が終了にならない: {:?}", n1, status()?.trim));
+        }
+        // 終了の所では、開始にできない（いちばん短い長さより近い）
+        press(VIRTUAL_KEY(b'I' as u16));
+        let s = status()?;
+        if (s.trim.first, s.trim.last) != (n0, n1) {
+            return Err(format!("終了の所で I を押したら、範囲が変わった: {:?}", s.trim));
+        }
+        let cut = s.trim.cut(s.frame, true);
+
+        // 5. 範囲の中の再生: 終了の所にいるので、開始から始まり、終了で止まる。範囲の外のコマは出ない
+        press(VK_SPACE);
+        if !wait(Duration::from_secs(3), || status().is_ok_and(|s| s.playing)) {
+            return Err(format!("範囲の中の再生が始まらない: {:?}", status()?));
+        }
+        let (mut lo, mut hi, mut kinds) = (i64::MAX, i64::MIN, std::collections::BTreeSet::new());
+        let mut see = || {
+            if let Some(n) = shown_frame(hwnd) {
+                (lo, hi) = (lo.min(n), hi.max(n));
+                kinds.insert(n);
+            }
+        };
+        let from = Instant::now();
+        let limit = Duration::from_secs_f64((n1 - n0) as f64 / selftest_cut::FPS as f64 + 5.0);
+        while from.elapsed() < limit && status().is_ok_and(|s| s.playing) {
+            see();
+            pump(Duration::from_millis(1));
+        }
+        let took = from.elapsed().as_secs_f64();
+        let stopped = Instant::now();
+        while stopped.elapsed() < Duration::from_millis(500) {
+            see();
+            pump(Duration::from_millis(1));
+        }
+        if status()?.playing {
+            return Err(format!("範囲の中の再生が、終了で止まらない: {:?}", status()?));
+        }
+        if lo < n0 || hi > n1 {
+            return Err(format!("範囲の中の再生で、範囲（{}〜{} 番）の外のコマが出た（出たのは {}〜{} 番）", n0, n1, lo, hi));
+        }
+        if (kinds.len() as i64) < (n1 - n0) / 4 || lo > n0 + 15 {
+            return Err(format!("範囲の中の再生が、開始から通して進んでいない（{}〜{} 番の {} 種類）", lo, hi, kinds.len()));
+        }
+        let want = (n1 - n0) as f64 / selftest_cut::FPS as f64;
+        if (took - want).abs() > 1.5 {
+            return Err(format!("範囲の中の再生が {:.1} 秒かかった（{:.1} 秒のはず）", took, want));
+        }
+        shown(n1, "範囲の中の再生が止まったあと")?;
+        snap(hwnd, "trim-2-range-played");
+        notes.push(format!("範囲の中の再生は {}〜{} 番だけ（{} 種類を見た）", lo, hi, kinds.len()));
+
+        // 6. 位置のバーを押せば、範囲の外も見られる。そこから再生すると、開始から
+        click(at(0.05)?);
+        front();
+        let n2 = settled("範囲の外を押したとき")?;
+        if n2 >= n0 || status()?.playing {
+            return Err(format!("範囲の外（5%）を押して、{} 番が出た: {:?}", n2, status()?));
+        }
+        press(VK_SPACE);
+        if !wait(Duration::from_secs(3), || status().is_ok_and(|s| s.playing) && shown_frame(hwnd).is_some_and(|n| n > n0)) {
+            return Err(format!("範囲の外から再生して、開始から始まらない（出ているのは {:?}）: {:?}", shown_frame(hwnd), status()?));
+        }
+        let seen = shown_frame(hwnd).unwrap_or(-1);
+        if seen < n0 || seen > n0 + selftest_cut::FPS * 2 {
+            return Err(format!("範囲の外から再生して、{} 番が出た（開始は {} 番）", seen, n0));
+        }
+        press(VK_SPACE);
+        if !wait(Duration::from_secs(3), || status().is_ok_and(|s| !s.playing)) {
+            return Err("Space で一時停止しない".into());
+        }
+
+        // 7. ドラッグで渡す: 開始を切ってあるので、先に写しを作る（別のスレッド）。できたら、ドラッグで渡る
+        click(button("drag")?);
+        if !wait(Duration::from_secs(40), || status().is_ok_and(|s| !s.busy && s.copy_ready)) {
+            return Err(format!("ドラッグで渡す写しができない: {:?}", status()?));
+        }
+        snap(hwnd, "trim-3-copy-ready");
+        let sent = crate::selftest::drag_to_pattern(hwnd, button("drag")?, 300)?;
+        let mut info = String::new();
+        let bad = selftest_cut::check(&path, &sent, &cut, false, &mut info);
+        crate::selftest::remove_copy(&sent);
+        if !bad.is_empty() {
+            return Err(format!("ドラッグで渡した動画が、範囲のとおりでない: {}", bad.join("、")));
+        }
+        unchanged("ドラッグで渡したら")?;
+        notes.push(format!("ドラッグで渡した写しは {}", info));
+        // 音を消すを入れたら、前の写しは使わない
+        click(button("mute")?);
+        let s = status()?;
+        if !s.mute || s.copy_ready {
+            return Err(format!("音を消すを入れても、前の写しが残っている: {:?}", s));
+        }
+        click(button("mute")?);
+        if status()?.mute {
+            return Err("音を消すが、戻らない".into());
+        }
+
+        // 8. 保存を途中でやめる（Esc）: 何も残らず、編集画面はそのまま
+        video_editor::set_slow_jobs(30);
+        front();
+        ctrl_s();
+        if !wait(Duration::from_secs(3), || status().is_ok_and(|s| s.busy)) {
+            return Err(format!("Ctrl+S で、書き出しが始まらない: {:?}", status()?));
+        }
+        // 書き出している間は、ボタンを受けない
+        click(button("mute")?);
+        let s = status()?;
+        if s.mute || !s.busy {
+            return Err(format!("書き出している間に、ボタンが効いた、または書き出しが終わった: {:?}", s));
+        }
+        snap(hwnd, "trim-4-saving");
+        front();
+        press(VK_ESCAPE);
+        if !wait(Duration::from_secs(10), || status().is_ok_and(|s| !s.busy)) {
+            return Err("Esc で、書き出しが止まらない".into());
+        }
+        video_editor::set_slow_jobs(0);
+        pump(Duration::from_millis(200));
+        let s = status()?;
+        let saved = dir.join("trim edit.mp4");
+        if s.path != path || !s.dirty || (s.trim.first, s.trim.last) != (n0, n1) || saved.exists() || !tmp_files().is_empty() {
+            return Err(format!("やめたあとに、ファイルが残った、または様子が変わった（書きかけ {:?}、{} がある: {}）: {:?}", tmp_files(), saved.display(), saved.exists(), s));
+        }
+
+        // 9. Ctrl+S で保存: 別のファイルができて、編集画面はそれに切り替わる。元のファイルは変わらない
+        front();
+        ctrl_s();
+        if !wait(Duration::from_secs(40), || status().is_ok_and(|s| s.path == saved && !s.busy && s.duration > 0.0)) {
+            return Err(format!("保存しても、別のファイル（{}）に切り替わらない: {:?}", saved.display(), status()?));
+        }
+        let s = status()?;
+        let kept = n1 - n0 + 1;
+        // 音が、絵より 1 コマ分まで長いことがある
+        if s.dirty || !s.trim.is_whole() || (s.trim.count - kept).abs() > 1 || !s.has_audio {
+            return Err(format!("保存のあとの様子が合わない（{} コマのはず）: {:?}", kept, s));
+        }
+        let mut info = String::new();
+        let bad = selftest_cut::check(&path, &saved, &cut, false, &mut info);
+        if !bad.is_empty() {
+            return Err(format!("保存した動画が、範囲のとおりでない: {}", bad.join("、")));
+        }
+        unchanged("保存したら")?;
+        shown(n0, "保存したファイルに切り替わったとき")?;
+        notes.push(format!("保存した動画は {}", info));
+
+        // 10. できたファイルを、もう一度編集する: 終わりだけを切って、音も消す（圧縮し直さない）。名前は edit (2)
+        let saved_bytes = std::fs::read(&saved).map_err(|e| e.to_string())?;
+        let one = mp4::inspect(&saved).map_err(|e| e.message())?;
+        drag(handle("end")?, at(0.5)?);
+        click(button("mute")?);
+        let s = status()?;
+        if s.trim.first != 0 || (s.trim.last - (kept / 2 - 1)).abs() > tol || !s.mute {
+            return Err(format!("保存したファイルで、終了のつまみと「音を消す」が効かない: {:?}", s));
+        }
+        let last2 = s.trim.last;
+        let saved2 = dir.join("trim edit (2).mp4");
+        front();
+        ctrl_s();
+        if !wait(Duration::from_secs(20), || status().is_ok_and(|s| s.path == saved2 && !s.busy && s.duration > 0.0)) {
+            return Err(format!("2 回目の保存で、別のファイル（{}）に切り替わらない: {:?}", saved2.display(), status()?));
+        }
+        let two = mp4::inspect(&saved2).map_err(|e| format!("2 回目に保存した動画を読めない: {}", e.message()))?;
+        if two.has_audio {
+            return Err("音を消して保存したのに、音のトラックが残っている".into());
+        }
+        if two.video_samples.len() as i64 != last2 + 1 || two.video_samples[..] != one.video_samples[..two.video_samples.len().min(one.video_samples.len())] {
+            return Err(format!("終わりだけを切った動画のコマが、元の頭の {} コマと同じでない（{} コマ）", last2 + 1, two.video_samples.len()));
+        }
+        if std::fs::read(&saved).map_err(|e| e.to_string())? != saved_bytes {
+            return Err("2 回目の保存で、1 回目のファイルが変わった".into());
+        }
+        unchanged("2 回目の保存で")?;
+
+        // 11. つまみを端へ戻すと、変更が無いことになる
+        drag(handle("start")?, at(0.4)?);
+        if !status()?.dirty {
+            return Err("開始のつまみを動かしても、変更があることにならない".into());
+        }
+        drag(handle("start")?, (at(0.0)?.0 - 60, at(0.0)?.1));
+        let s = status()?;
+        if s.dirty || !s.trim.is_whole() {
+            return Err(format!("開始のつまみを端へ戻しても、変更が残る: {:?}", s));
+        }
+
+        // 12. 「保存」のボタン: 保存して、閉じる
+        drag(handle("end")?, at(0.5)?);
+        click(button("save")?);
+        let saved3 = dir.join("trim edit (3).mp4");
+        if !wait(Duration::from_secs(20), || !unsafe { IsWindow(Some(hwnd)).as_bool() }) {
+            return Err(format!("「保存」のボタンで、保存して閉じない: {:?}", status()));
+        }
+        let three = mp4::inspect(&saved3).map_err(|e| format!("「保存」のボタンで保存した動画（{}）を読めない: {}", saved3.display(), e.message()))?;
+        if three.video_samples.is_empty() || three.video_samples.len() >= two.video_samples.len() {
+            return Err(format!("「保存」のボタンで保存した動画が、切れていない（{} コマ）", three.video_samples.len()));
+        }
+        if !tmp_files().is_empty() {
+            return Err(format!("書きかけのファイルが残っている: {:?}", tmp_files()));
+        }
+        Ok(())
+    })();
+    video_editor::set_slow_jobs(0);
+    video_editor::set_silent(false);
+    if unsafe { IsWindow(Some(hwnd)).as_bool() } {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        pump(Duration::from_millis(300));
+    }
+    result.map(|_| format!("変更が無ければ何も作らない、つまみ、キー（← → I O）、範囲の中の再生、やめる、別のファイルへの保存、もう一度の編集、「保存」のボタンは OK。{}", notes.join("、")))
 }
 
 pub fn run(o: &Options) -> bool {
@@ -634,6 +1066,34 @@ pub fn run(o: &Options) -> bool {
     let dir = std::env::temp_dir().join(format!("screen-capture-selftest-video-{}", std::process::id()));
     let _ = std::fs::create_dir_all(&dir);
     let mut ok = true;
+
+    // 切り抜き（画面も PC の音も使わない）
+    ok &= selftest_cut::run(&dir);
+    // 切り抜きの画面（マウスとキーを動かす。PC の音は出さない）
+    if o.input {
+        let mut p = POINT::default();
+        let near = monitors().first().map(|(_, r)| POINT { x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }).unwrap_or_default();
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        match trim_test(&dir, near) {
+            Ok(m) => println!("[切り抜きの画面] {}", m),
+            Err(m) => {
+                println!("[切り抜きの画面] !! {}", m);
+                ok = false;
+            }
+        }
+        unsafe {
+            let _ = SetCursorPos(p.x, p.y);
+        }
+    } else {
+        println!("[切り抜きの画面] 試していない（--no-input）");
+    }
+    if !o.record {
+        println!("[動画] 録画と、録った動画の編集画面は、試していない（--no-record）");
+        let _ = std::fs::remove_dir_all(&dir);
+        return ok;
+    }
 
     // 試験の音を鳴らすデバイス
     let devices = audio::devices().unwrap_or_default();

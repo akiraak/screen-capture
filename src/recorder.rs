@@ -145,11 +145,11 @@ pub fn start(req: Request, done: impl FnOnce() + Send + 'static) -> Recording {
     Recording { stop, started, thread }
 }
 
-/// 録画のスレッドで COM を使う間、持っておく
-struct ComGuard;
+/// 別のスレッドで COM を使う間、持っておく（録画、動画の書き出し）
+pub(crate) struct ComGuard;
 
 impl ComGuard {
-    fn new() -> ComGuard {
+    pub(crate) fn new() -> ComGuard {
         unsafe {
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
         }
@@ -386,7 +386,7 @@ fn record_with(req: &Request, stop: &AtomicBool, started: &AtomicI64, input: Inp
 }
 
 /// GPU の上のテクスチャ（NV12）を入れるサンプルの置き場。使い終わったものを使い回す
-fn allocator(manager: &IMFDXGIDeviceManager, w: u32, h: u32) -> WinResult<IMFVideoSampleAllocatorEx> {
+pub(crate) fn allocator(manager: &IMFDXGIDeviceManager, w: u32, h: u32) -> WinResult<IMFVideoSampleAllocatorEx> {
     unsafe {
         let mut p = std::ptr::null_mut();
         MFCreateVideoSampleAllocatorEx(&IMFVideoSampleAllocatorEx::IID, &mut p)?;
@@ -402,7 +402,7 @@ fn allocator(manager: &IMFDXGIDeviceManager, w: u32, h: u32) -> WinResult<IMFVid
 }
 
 /// いまの絵を、色を変えて、新しいサンプルに入れる
-fn gpu_sample(allocator: &IMFVideoSampleAllocatorEx, converter: &Converter) -> WinResult<IMFSample> {
+pub(crate) fn gpu_sample(allocator: &IMFVideoSampleAllocatorEx, converter: &Converter) -> WinResult<IMFSample> {
     unsafe {
         let sample = allocator.AllocateSample()?;
         let buf = sample.GetBufferByIndex(0)?;
