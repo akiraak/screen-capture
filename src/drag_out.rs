@@ -23,12 +23,17 @@ fn root() -> PathBuf {
     std::env::temp_dir().join("screen-capture-drag")
 }
 
-/// root の下に、渡すたびに新しいフォルダーを作り、name のファイル名で書く
-fn write_copy(root: &Path, img: &Image, name: &str) -> io::Result<PathBuf> {
+/// root の下に、渡すたびに新しいフォルダーを作り、その中の name のパスを返す（ファイルは、まだ無い）
+fn new_path(root: &Path, name: &str) -> io::Result<PathBuf> {
     let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
     let dir = root.join(format!("{}-{}", std::process::id(), t));
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(name);
+    Ok(dir.join(name))
+}
+
+/// root の下に、渡すたびに新しいフォルダーを作り、name のファイル名で書く
+fn write_copy(root: &Path, img: &Image, name: &str) -> io::Result<PathBuf> {
+    let path = new_path(root, name)?;
     image::write_png(img, std::fs::File::create(&path)?)?;
     Ok(path)
 }
@@ -62,6 +67,12 @@ pub fn is_copy(path: &Path) -> bool {
 pub fn make_copy(img: &Image, name: &str) -> io::Result<PathBuf> {
     clean_old();
     write_copy(&root(), img, name)
+}
+
+/// 渡すための写しを置くパスを決める（動画用。中身は、呼んだ側が書く）
+pub fn copy_path(name: &str) -> io::Result<PathBuf> {
+    clean_old();
+    new_path(&root(), name)
 }
 
 fn data_object(path: &Path) -> windows::core::Result<IDataObject> {

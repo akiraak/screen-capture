@@ -1,5 +1,8 @@
 //! アイコン（assets/screen-capture.ico）を exe に入れる。
 //! リソース ファイル（.res）をここで作ってリンカーに渡すので、rc.exe や外のクレートは要らない。
+//!
+//! Media Foundation の DLL は、遅れて読むようにする（動画を撮るときに初めて読む）。
+//! Windows の N エディションには入っていないので、ふつうにリンクすると exe が起動しなくなる。
 
 use std::path::Path;
 
@@ -25,6 +28,10 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;
     }
+    for dll in ["mfplat.dll", "mfreadwrite.dll"] {
+        println!("cargo:rustc-link-arg=/DELAYLOAD:{}", dll);
+    }
+    println!("cargo:rustc-link-lib=delayimp");
     let ico = std::fs::read("assets/screen-capture.ico").expect("assets/screen-capture.ico を読めない");
     let u32_at = |i: usize| u32::from_le_bytes(ico[i..i + 4].try_into().unwrap()) as usize;
     let count = u16::from_le_bytes([ico[4], ico[5]]);

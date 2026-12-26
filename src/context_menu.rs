@@ -1,4 +1,4 @@
-//! エクスプローラーの右クリックのメニュー（PNG だけ）。HKCU に登録する。
+//! エクスプローラーの右クリックのメニュー（PNG と MP4）。HKCU に登録する。
 //! Windows 11 では「その他のオプションを確認」の中に出る。
 
 use windows::core::{HSTRING, PCWSTR};
@@ -8,8 +8,8 @@ use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST
 
 use crate::autostart::{command as quoted_exe, get, set};
 
-/// PNG のメニューの項目が並ぶキー。この下の VERB だけを使う
-const SHELL_KEY: &str = r"Software\Classes\SystemFileAssociations\.png\shell";
+/// PNG と MP4 の、メニューの項目が並ぶキー。この下の VERB だけを使う
+const SHELL_KEYS: [&str; 2] = [r"Software\Classes\SystemFileAssociations\.png\shell", r"Software\Classes\SystemFileAssociations\.mp4\shell"];
 const VERB: &str = "screen-capture";
 const LABEL: &str = "screen-capture で編集";
 
@@ -43,21 +43,28 @@ fn notify_shell() {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) }
 }
 
-/// この exe がメニューに登録されているか
+/// この exe が、PNG と MP4 の両方のメニューに登録されているか
 pub fn is_enabled() -> bool {
-    is_enabled_at(SHELL_KEY)
+    SHELL_KEYS.iter().all(|k| is_enabled_at(k))
 }
 
 pub fn enable() -> windows::core::Result<()> {
-    enable_at(SHELL_KEY)?;
+    let r = SHELL_KEYS.iter().try_for_each(|k| enable_at(k));
     notify_shell();
-    Ok(())
+    r
 }
 
 pub fn disable() -> windows::core::Result<()> {
-    disable_at(SHELL_KEY)?;
+    let r = SHELL_KEYS.iter().try_for_each(|k| disable_at(k));
     notify_shell();
-    Ok(())
+    r
+}
+
+/// 前の版（PNG だけ）で登録してあった PC では、MP4 にも登録する。起動したときに呼ぶ
+pub fn upgrade() {
+    if is_enabled_at(SHELL_KEYS[0]) && !is_enabled_at(SHELL_KEYS[1]) && enable_at(SHELL_KEYS[1]).is_ok() {
+        notify_shell();
+    }
 }
 
 #[cfg(test)]

@@ -1,4 +1,5 @@
-//! 設定画面: 撮るときのキー、保存先、ログオン時の起動、右クリックのメニュー。保存するまでは何も変わらない。
+//! 設定画面: キー（画像を撮る、動画を撮る、画面全体を録画する）、保存先、ログオン時の起動、右クリックのメニュー。
+//! 保存するまでは何も変わらない。
 //! 見た目は編集画面と同じ黒（theme.rs）。1 つだけ開く。
 
 use std::cell::{Cell, RefCell};
@@ -17,7 +18,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::draw::{Icon, G};
 use crate::hotkey::{self, HotKey, MOD_ALT, MOD_CONTROL, MOD_SHIFT, MOD_WIN};
-use crate::settings::Settings;
+use crate::settings::{Settings, KEYS, KEY_LABELS};
 use crate::theme::*;
 use crate::{app, autostart, context_menu, win};
 
@@ -39,7 +40,8 @@ thread_local! {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Item {
-    Key,
+    /// キーの欄。Settings::keys() の何番目か
+    Key(usize),
     Change,
     Open,
     /// SWITCHES の何番目か
@@ -48,14 +50,14 @@ enum Item {
     Save,
 }
 
-const SWITCHES: [&str; 2] = ["ログオン時に起動する", "PNG の右クリックのメニューに出す"];
+const SWITCHES: [&str; 2] = ["ログオン時に起動する", "PNG と MP4 の右クリックのメニューに出す"];
 
 struct Ui {
     draft: Settings,
     /// SWITCHES の順に、自動起動と右クリックのメニュー
     on: [bool; 2],
-    /// キーを押すのを待っている
-    recording: bool,
+    /// キーを押すのを待っている欄
+    recording: Option<usize>,
     /// 待っている間に押している修飾キー
     rec_mods: u32,
     key_error: Option<String>,
@@ -90,18 +92,25 @@ impl Ui {
 
     // ---- 並び（クライアントの座標） ----
 
-    fn key_label_y(&self) -> i32 {
-        self.u(24)
+    fn key_label_y(&self, i: usize) -> i32 {
+        self.u(24) + i as i32 * (self.u(18) + self.u(6) + self.u(FIELD_H) + self.u(12))
     }
 
-    fn key_field(&self) -> RECT {
-        let y = self.key_label_y() + self.u(18) + self.u(8);
+    fn key_field(&self, i: usize) -> RECT {
+        let y = self.key_label_y(i) + self.u(18) + self.u(6);
         RECT { left: self.u(PAD), top: y, right: self.u(W - PAD), bottom: y + self.u(FIELD_H) }
     }
 
+    /// キーの欄の下の、説明とエラーの 2 行
     fn key_note(&self) -> RECT {
-        let f = self.key_field();
-        RECT { left: f.left, top: f.bottom + self.u(6), right: f.right, bottom: f.bottom + self.u(6) + self.u(18) }
+        let f = self.key_field(KEYS - 1);
+        RECT { left: f.left, top: f.bottom + self.u(6), right: f.right, bottom: f.bottom + self.u(6) + 2 * self.u(18) }
+    }
+
+    /// key_note の i 行目
+    fn note_line(&self, i: i32) -> RECT {
+        let n = self.key_note();
+        RECT { top: n.top + i * self.u(18), bottom: n.top + (i + 1) * self.u(18), ..n }
     }
 
     fn dir_label_y(&self) -> i32 {
@@ -159,8 +168,9 @@ impl Ui {
     fn item_at(&self, hdc: HDC, p: (i32, i32)) -> Option<Item> {
         let (_, change, open) = self.dir_row(hdc);
         let (cancel, save) = self.footer(hdc);
-        [(Item::Key, self.key_field()), (Item::Change, change), (Item::Open, open), (Item::Switch(0), self.switch_row(0)), (Item::Switch(1), self.switch_row(1)), (Item::Cancel, cancel), (Item::Save, save)]
-            .into_iter()
+        (0..KEYS)
+            .map(|i| (Item::Key(i), self.key_field(i)))
+            .chain([(Item::Change, change), (Item::Open, open), (Item::Switch(0), self.switch_row(0)), (Item::Switch(1), self.switch_row(1)), (Item::Cancel, cancel), (Item::Save, save)])
             .find(|(_, r)| contains(r, p))
             .map(|(i, _)| i)
     }
@@ -200,33 +210,37 @@ fn current_mods() -> u32 {
     m
 }
 
-fn start_recording(hwnd: HWND) {
-    if with(hwnd, |u| std::mem::replace(&mut u.recording, true)) == Some(false) {
-        // 押したキーで撮影が始まらないよう、撮るときのキーを外しておく
+/// i 番目の欄で、キーを押すのを待ちはじめる
+fn start_recording(hwnd: HWND, i: usize) {
+    if with(hwnd, |u| u.recording.replace(i).is_none()) == Some(true) {
+        // 押したキーで撮影や録画が始まらないよう、キーを外しておく
         app::suspend_hotkey();
-        with(hwnd, |u| {
-            u.rec_mods = 0;
-            u.key_error = None;
-        });
         unsafe {
             let _ = SetFocus(Some(hwnd));
         }
     }
+    with(hwnd, |u| {
+        u.rec_mods = 0;
+        u.key_error = None;
+    });
     redraw(hwnd);
 }
 
 fn stop_recording(hwnd: HWND) {
-    if with(hwnd, |u| std::mem::replace(&mut u.recording, false)) == Some(true) {
+    if with(hwnd, |u| u.recording.take().is_some()) == Some(true) {
         app::resume_hotkey();
     }
     redraw(hwnd);
 }
 
+/// 同じキーを 2 つの欄に入れたときの説明
+fn duplicate_text(s: &Settings) -> Option<String> {
+    s.duplicate().map(|(a, b)| format!("「{}」と「{}」が同じキー。別のキーにする", KEY_LABELS[a], KEY_LABELS[b]))
+}
+
 /// キーを押すのを待っている間のキー。受けたら true
 fn record_key(hwnd: HWND, vk: u32) -> bool {
-    if with(hwnd, |u| u.recording) != Some(true) {
-        return false;
-    }
+    let Some(Some(field)) = with(hwnd, |u| u.recording) else { return false };
     let mods = current_mods();
     if vk == VK_ESCAPE.0 as u32 && mods == 0 {
         stop_recording(hwnd);
@@ -239,11 +253,24 @@ fn record_key(hwnd: HWND, vk: u32) -> bool {
     }
     match HotKey::new(mods, vk) {
         Ok(k) => {
-            with(hwnd, |u| {
-                u.draft.hotkey = k;
-                u.key_error = None;
+            // ほかの欄と同じキーは入れない（待ったまま、別のキーを押してもらう）
+            let taken = with(hwnd, |u| {
+                let mut next = u.draft.clone();
+                next.set_key(field, k);
+                u.key_error = duplicate_text(&next).map(|_| {
+                    let other = (0..KEYS).find(|&i| i != field && next.keys()[i] == k).unwrap_or(0);
+                    format!("{} は「{}」で使っている", k, KEY_LABELS[other])
+                });
+                if u.key_error.is_none() {
+                    u.draft = next;
+                }
+                u.key_error.is_some()
             });
-            stop_recording(hwnd);
+            if taken == Some(false) {
+                stop_recording(hwnd);
+            } else {
+                redraw(hwnd);
+            }
         }
         Err(e) => {
             with(hwnd, |u| u.key_error = Some(e.to_string()));
@@ -302,6 +329,10 @@ fn save(hwnd: HWND) {
     stop_recording(hwnd);
     let Some((draft, [auto, menu])) = with(hwnd, |u| (u.draft.clone(), u.on)) else { return };
     let result = (|| -> Result<(), (bool, String)> {
+        // 設定ファイルを手で書いて、同じキーが入っていたとき
+        if let Some(e) = duplicate_text(&draft) {
+            return Err((true, e));
+        }
         std::fs::create_dir_all(&draft.save_dir).map_err(|e| (false, format!("保存先を作れない: {}", e)))?;
         app::apply_settings(draft.clone()).map_err(|e| (true, e))?;
         if auto != autostart::is_enabled() {
@@ -333,7 +364,7 @@ fn save(hwnd: HWND) {
 
 fn click(hwnd: HWND, item: Item) {
     match item {
-        Item::Key => start_recording(hwnd),
+        Item::Key(i) => start_recording(hwnd, i),
         Item::Change => {
             stop_recording(hwnd);
             pick_folder(hwnd);
@@ -365,7 +396,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let p = SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) as *mut RefCell<Ui>;
             if !p.is_null() {
                 let u = Box::from_raw(p);
-                if u.borrow().recording {
+                if u.borrow().recording.is_some() {
                     app::resume_hotkey();
                 }
                 for f in [u.borrow().font, u.borrow().font_bold, u.borrow().font_small, u.borrow().font_key] {
@@ -433,7 +464,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
         }
         WM_KEYUP | WM_SYSKEYUP => {
             let vk = wp.0 as u32;
-            if with(hwnd, |u| u.recording) == Some(true) {
+            if with(hwnd, |u| u.recording.is_some()) == Some(true) {
                 if vk == VK_SNAPSHOT.0 as u32 {
                     record_key(hwnd, vk);
                 } else if hotkey::is_modifier_vk(vk) {
@@ -445,8 +476,8 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         // 待っている間は Alt でメニューに入ったり、音が鳴ったりしないように
-        WM_SYSCHAR | WM_CHAR if with(hwnd, |u| u.recording) == Some(true) => LRESULT(0),
-        WM_SYSCOMMAND if (wp.0 & 0xfff0) as u32 == SC_KEYMENU && with(hwnd, |u| u.recording) == Some(true) => LRESULT(0),
+        WM_SYSCHAR | WM_CHAR if with(hwnd, |u| u.recording.is_some()) == Some(true) => LRESULT(0),
+        WM_SYSCOMMAND if (wp.0 & 0xfff0) as u32 == SC_KEYMENU && with(hwnd, |u| u.recording.is_some()) == Some(true) => LRESULT(0),
         WM_PAINT => {
             let mut ps = PAINTSTRUCT::default();
             let hdc = BeginPaint(hwnd, &mut ps);
@@ -473,19 +504,20 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, s: &Ui) {
     let f = |v: i32| v as f32;
     let uf = |v: f32| v * s.dpi as f32 / 96.0;
     let rf = |r: RECT| (f(r.left), f(r.top), f(r.right - r.left), f(r.bottom - r.top));
-    let key = s.key_field();
     let (dir, change, open) = s.dir_row(back);
     let (cancel, save) = s.footer(back);
     let hov = |i: Item| s.hover == Some(i);
     {
         let g = G::new(back);
         // キーの欄
-        let (x, y, w, h) = rf(key);
-        g.fill_round(x, y, w, h, uf(8.0), argb(C_FIELD));
-        if s.recording {
-            g.stroke_round(x + uf(0.75), y + uf(0.75), w - uf(1.5), h - uf(1.5), uf(8.0), argb(C_FG), uf(1.5));
-        } else {
-            g.stroke_round(x + 0.5, y + 0.5, w - 1.0, h - 1.0, uf(8.0), argb(if hov(Item::Key) { 0x4a4a4a } else { C_FIELD_LINE }), 1.0);
+        for i in 0..KEYS {
+            let (x, y, w, h) = rf(s.key_field(i));
+            g.fill_round(x, y, w, h, uf(8.0), argb(C_FIELD));
+            if s.recording == Some(i) {
+                g.stroke_round(x + uf(0.75), y + uf(0.75), w - uf(1.5), h - uf(1.5), uf(8.0), argb(C_FG), uf(1.5));
+            } else {
+                g.stroke_round(x + 0.5, y + 0.5, w - 1.0, h - 1.0, uf(8.0), argb(if hov(Item::Key(i)) { 0x4a4a4a } else { C_FIELD_LINE }), 1.0);
+            }
         }
         // 保存先の欄とボタン
         let (x, y, w, h) = rf(dir);
@@ -519,20 +551,25 @@ unsafe fn paint(hwnd: HWND, hdc: HDC, s: &Ui) {
 
     SetBkMode(back, TRANSPARENT);
     let label = |y: i32, t: &str| text(back, s.font_small, C_MUTED, t, RECT { left: s.u(PAD), top: y, right: cw, bottom: y + s.u(18) }, DT_LEFT);
-    label(s.key_label_y(), "撮るときのキー");
-    let inner = RECT { left: key.left + s.u(16), right: key.right - s.u(16), ..key };
-    if s.recording {
-        let t = if s.rec_mods == 0 { "キーを押してください".to_string() } else { hotkey::pretty_mods(s.rec_mods) };
-        text(back, s.font_key, if s.rec_mods == 0 { C_MUTED } else { C_FG }, &t, inner, DT_LEFT);
-        text(back, s.font_small, C_MUTED, "Esc でやめる", inner, DT_RIGHT);
-    } else {
-        text(back, s.font_key, C_FG, &s.draft.hotkey.pretty(), inner, DT_LEFT);
-        text(back, s.font_small, C_MUTED, "クリックして変える", inner, DT_RIGHT);
+    for (i, k) in s.draft.keys().iter().enumerate() {
+        label(s.key_label_y(i), KEY_LABELS[i]);
+        let key = s.key_field(i);
+        let inner = RECT { left: key.left + s.u(16), right: key.right - s.u(16), ..key };
+        if s.recording == Some(i) {
+            let t = if s.rec_mods == 0 { "キーを押してください".to_string() } else { hotkey::pretty_mods(s.rec_mods) };
+            text(back, s.font_key, if s.rec_mods == 0 { C_MUTED } else { C_FG }, &t, inner, DT_LEFT);
+            text(back, s.font_small, C_MUTED, "Esc でやめる", inner, DT_RIGHT);
+        } else {
+            text(back, s.font_key, C_FG, &k.pretty(), inner, DT_LEFT);
+            text(back, s.font_small, C_MUTED, "クリックして変える", inner, DT_RIGHT);
+        }
     }
+    // 1 行目は、エラーがあればエラー
     match &s.key_error {
-        Some(e) => text(back, s.font_small, C_ERROR, e, s.key_note(), DT_LEFT | DT_END_ELLIPSIS),
-        None => text(back, s.font_small, C_MUTED, "英字・数字・Space には Ctrl・Alt・Win のどれかを組み合わせる", s.key_note(), DT_LEFT | DT_END_ELLIPSIS),
+        Some(e) => text(back, s.font_small, C_ERROR, e, s.note_line(0), DT_LEFT | DT_END_ELLIPSIS),
+        None => text(back, s.font_small, C_MUTED, "録画中は、動画のキーのどちらを押しても録画が止まる", s.note_line(0), DT_LEFT | DT_END_ELLIPSIS),
     }
+    text(back, s.font_small, C_MUTED, "英字・数字・Space には Ctrl・Alt・Win のどれかを組み合わせる", s.note_line(1), DT_LEFT | DT_END_ELLIPSIS);
 
     label(s.dir_label_y(), "保存先");
     let dir_text = RECT { left: dir.left + s.u(12) + s.u(18) + s.u(10), right: dir.right - s.u(12), ..dir };
@@ -583,7 +620,7 @@ pub fn open() {
         let mut ui = Ui {
             draft: settings,
             on: [autostart::is_enabled(), context_menu::is_enabled()],
-            recording: false,
+            recording: None,
             rec_mods: 0,
             key_error: None,
             error: None,

@@ -31,6 +31,12 @@ pub enum Icon {
     Max,
     Restore,
     Close,
+    /// 再生（塗った三角）
+    Play,
+    /// 一時停止（塗った 2 本の棒）
+    Pause,
+    /// 動画（枠の中に再生の三角）
+    Video,
 }
 
 pub struct G {
@@ -94,6 +100,25 @@ impl G {
             GdipFillPath(self.g, b, p);
             GdipDeleteBrush(b);
             GdipDeletePath(p);
+        }
+    }
+
+    /// 塗った丸
+    pub fn fill_circle(&self, cx: f32, cy: f32, r: f32, argb: u32) {
+        unsafe {
+            let b = Self::brush(argb);
+            GdipFillEllipse(self.g, b, cx - r, cy - r, r * 2.0, r * 2.0);
+            GdipDeleteBrush(b);
+        }
+    }
+
+    /// 塗った多角形
+    fn fill_poly(&self, pts: &[(f32, f32)], argb: u32) {
+        let pts: Vec<PointF> = pts.iter().map(|&(x, y)| PointF { X: x, Y: y }).collect();
+        unsafe {
+            let b = Self::brush(argb);
+            GdipFillPolygon(self.g, b, pts.as_ptr(), pts.len() as i32, FillModeWinding);
+            GdipDeleteBrush(b);
         }
     }
 
@@ -228,6 +253,15 @@ impl G {
             Icon::Close => {
                 line(6.5, 6.5, 17.5, 17.5);
                 line(17.5, 6.5, 6.5, 17.5);
+            }
+            Icon::Play => self.fill_poly(&[(px(7.5), py(4.5)), (px(19.5), py(12.0)), (px(7.5), py(19.5))], argb),
+            Icon::Pause => {
+                frect(6.0, 5.0, 4.0, 14.0, 1.0, argb);
+                frect(14.0, 5.0, 4.0, 14.0, 1.0, argb);
+            }
+            Icon::Video => {
+                rrect(3.5, 5.5, 17.0, 13.0, 2.5);
+                self.fill_poly(&[(px(10.0), py(9.0)), (px(15.5), py(12.0)), (px(10.0), py(15.0))], argb);
             }
         }
         unsafe {

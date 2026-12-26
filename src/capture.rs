@@ -77,12 +77,13 @@ pub fn capture(r: RECT) -> windows::core::Result<Shot> {
 }
 
 /// ファイル名: `YYYY-MM-DD HHMMSS.png`、同じ名前があれば `YYYY-MM-DD HHMMSS (2).png` …
-pub fn file_name(t: (u16, u16, u16, u16, u16, u16), n: u32) -> String {
+/// ext は拡張子（画像は `png`、動画は `mp4`）
+pub fn file_name(t: (u16, u16, u16, u16, u16, u16), n: u32, ext: &str) -> String {
     let base = format!("{:04}-{:02}-{:02} {:02}{:02}{:02}", t.0, t.1, t.2, t.3, t.4, t.5);
     if n <= 1 {
-        format!("{}.png", base)
+        format!("{}.{}", base, ext)
     } else {
-        format!("{} ({}).png", base, n)
+        format!("{} ({}).{}", base, n, ext)
     }
 }
 
@@ -92,10 +93,10 @@ fn now() -> (u16, u16, u16, u16, u16, u16) {
 }
 
 /// まだ無い名前でファイルを作る（同じ秒に 2 枚撮っても上書きしない）
-fn create_unique(dir: &Path, t: (u16, u16, u16, u16, u16, u16)) -> io::Result<(PathBuf, std::fs::File)> {
+fn create_unique(dir: &Path, t: (u16, u16, u16, u16, u16, u16), ext: &str) -> io::Result<(PathBuf, std::fs::File)> {
     std::fs::create_dir_all(dir)?;
     for n in 1..1000 {
-        let path = dir.join(file_name(t, n));
+        let path = dir.join(file_name(t, n, ext));
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
             Ok(f) => return Ok((path, f)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -114,8 +115,13 @@ pub fn save_png(s: &Shot, dir: &Path) -> io::Result<PathBuf> {
     save_png_at(s, dir, now())
 }
 
+/// dir に、いまの日時の名前で、空の動画のファイルを作る（名前を取っておく。録画がここに書く）
+pub fn reserve_video(dir: &Path) -> io::Result<PathBuf> {
+    Ok(create_unique(dir, now(), "mp4")?.0)
+}
+
 fn save_png_at(s: &Shot, dir: &Path, t: (u16, u16, u16, u16, u16, u16)) -> io::Result<PathBuf> {
-    let (path, f) = create_unique(dir, t)?;
+    let (path, f) = create_unique(dir, t, "png")?;
     if let Err(e) = write_png(s, f) {
         let _ = std::fs::remove_file(&path);
         return Err(e);
@@ -148,8 +154,10 @@ mod tests {
     #[test]
     fn file_names() {
         let t = (2026, 12, 5, 9, 3, 7);
-        assert_eq!(file_name(t, 1), "2026-12-05 090307.png");
-        assert_eq!(file_name(t, 2), "2026-12-05 090307 (2).png");
+        assert_eq!(file_name(t, 1, "png"), "2026-12-05 090307.png");
+        assert_eq!(file_name(t, 2, "png"), "2026-12-05 090307 (2).png");
+        assert_eq!(file_name(t, 1, "mp4"), "2026-12-05 090307.mp4");
+        assert_eq!(file_name(t, 3, "mp4"), "2026-12-05 090307 (3).mp4");
     }
 
     #[test]
@@ -162,6 +170,11 @@ mod tests {
         assert_eq!(a.file_name().unwrap(), "2026-12-05 090307.png");
         assert_eq!(b.file_name().unwrap(), "2026-12-05 090307 (2).png");
         // PNG として読めて、色が合っていること
+        // 動画は、画像と別に数える（同じ秒の画像があっても `(2)` にならない）
+        let (v1, _) = create_unique(&dir, t, "mp4").unwrap();
+        let (v2, _) = create_unique(&dir, t, "mp4").unwrap();
+        assert_eq!(v1.file_name().unwrap(), "2026-12-05 090307.mp4");
+        assert_eq!(v2.file_name().unwrap(), "2026-12-05 090307 (2).mp4");
         let dec = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&b).unwrap()));
         let mut r = dec.read_info().unwrap();
         let mut buf = vec![0; r.output_buffer_size().unwrap()];

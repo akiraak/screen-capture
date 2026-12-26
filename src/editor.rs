@@ -439,7 +439,7 @@ fn drag_file_out(hwnd: HWND) {
 /// ドラッグのあいだ隠していた編集画面を、また出す。
 /// 渡せたときは、落とした先のウィンドウの後ろに、前面に出さずに出す（落とした先で、そのまま続きができるように）。
 /// やめたときは、元どおり前面に出す
-fn show_after_drag(hwnd: HWND, dropped: bool) {
+pub fn show_after_drag(hwnd: HWND, dropped: bool) {
     unsafe {
         if !dropped {
             let _ = ShowWindow(hwnd, SW_SHOW);
@@ -575,6 +575,11 @@ fn drop_files(hwnd: HWND, hdrop: HDROP) {
     };
     // ほかの編集画面からドラッグした写しは開かない（開くと、保存が一時ファイルに行ってしまう）
     if drag_out::is_copy(&path) {
+        return;
+    }
+    // 動画は、動画の編集画面で開く（この画像は、そのまま）
+    if crate::app::is_video(&path) {
+        crate::video_editor::open_or_report(&path, None);
         return;
     }
     win::bring_to_front(hwnd);

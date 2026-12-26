@@ -16,6 +16,10 @@ pub struct HotKey {
 }
 
 pub const DEFAULT: HotKey = HotKey { mods: MOD_ALT, vk: 0x43 }; // Alt+C
+/// 動画を撮る（範囲を選ぶ）
+pub const DEFAULT_VIDEO: HotKey = HotKey { mods: MOD_ALT, vk: 0x56 }; // Alt+V
+/// 画面全体を録画する
+pub const DEFAULT_VIDEO_FULL: HotKey = HotKey { mods: MOD_ALT | MOD_SHIFT, vk: 0x56 }; // Alt+Shift+V
 
 /// 名前の付いたキー（英字・数字・F キーのほか）
 const NAMED: &[(&str, u32)] = &[

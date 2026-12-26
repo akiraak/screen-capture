@@ -2,6 +2,11 @@
 //! - ドラッグ: その範囲
 //! - クリック: カーソルの位置で選ばれているもの（モニターの端ならモニター、ウィンドウの縁ならウィンドウ）
 //! 窓は仮想スクリーン全体を覆い、クライアントの座標 = 仮想スクリーンの座標 − 左上。
+//!
+//! 動画を撮るとき（Mode::Video）も、同じ画面で選ぶ。違うのは、
+//! - 枠が赤い
+//! - 選べるのは、モニター 1 枚の中だけ（ドラッグは押した点のモニター、ウィンドウはカーソルのいるモニターの中に収める）
+//! - 幅と高さを偶数にする。小さすぎる範囲は選べない（枠が灰色になる）
 
 use std::cell::RefCell;
 
@@ -13,13 +18,28 @@ use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::capture::{self, bitmap_info, Shot};
+use crate::recorder;
+use crate::theme;
 use crate::win;
 use crate::windows_list::{self, Monitor, Target};
 
 const CLASS: windows::core::PCWSTR = w!("ScreenCaptureOverlay");
 const ESC_HOTKEY_ID: i32 = 0x0E5C;
 
+/// 何を撮るために選ぶか
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Image,
+    Video,
+}
+
+/// 枠の色（COLORREF は 0x00BBGGRR）
+const FRAME_IMAGE: COLORREF = COLORREF(0x00ffcc00); // 水色
+pub const FRAME_VIDEO: COLORREF = COLORREF(0x003030ff); // 赤
+const FRAME_TOO_SMALL: COLORREF = COLORREF(0x00909090); // 灰色: 小さすぎて録れない
+
 struct State {
+    mode: Mode,
     shot: Shot,
     dc_orig: HDC,
     dc_dim: HDC,
@@ -29,6 +49,8 @@ struct State {
     windows: Vec<RECT>,
     /// いまクリックしたら撮るもの（仮想スクリーンの座標）
     hover: Option<Target>,
+    /// カーソルのいるモニター（クライアントの座標）
+    hover_mon: Option<RECT>,
     /// ボタンを押した点（クライアントの座標）
     press: Option<(i32, i32)>,
     dragging: bool,
@@ -42,18 +64,33 @@ impl State {
     fn update_hover(&mut self, p: (i32, i32)) {
         let v = (p.0 + self.origin.0, p.1 + self.origin.1);
         self.hover = windows_list::pick(v, &self.monitors, &self.windows);
+        self.hover_mon = self.monitor_at(p);
+    }
+    /// p（クライアントの座標）のあるモニター（クライアントの座標）
+    fn monitor_at(&self, p: (i32, i32)) -> Option<RECT> {
+        let v = (p.0 + self.origin.0, p.1 + self.origin.1);
+        self.monitors.iter().map(|m| m.rect).find(|r| v.0 >= r.left && v.0 < r.right && v.1 >= r.top && v.1 < r.bottom).map(|r| self.to_client(r))
     }
 
     fn to_client(&self, r: RECT) -> RECT {
         RECT { left: r.left - self.origin.0, top: r.top - self.origin.1, right: r.right - self.origin.0, bottom: r.bottom - self.origin.1 }
     }
 
-    /// いま明るくして枠を描くところ（クライアントの座標）
+    /// いま明るくして枠を描くところ（クライアントの座標）。ボタンを離すと、ここが選ばれる
     fn highlight(&self) -> Option<RECT> {
-        match self.press {
-            Some(a) if self.dragging => Some(sel_rect(a, self.drag_to)),
-            _ => self.hover.map(|t| self.to_client(t.rect())),
+        let (r, mon) = match self.press {
+            Some(a) if self.dragging => (sel_rect(a, self.drag_to), self.monitor_at(a)),
+            _ => (self.to_client(self.hover?.rect()), self.hover_mon),
+        };
+        match self.mode {
+            Mode::Image => Some(r),
+            // 動画は、モニター 1 枚の中だけ
+            Mode::Video => Some(recorder::fit(r, mon?)).filter(|r| r.left < r.right && r.top < r.bottom),
         }
+    }
+    /// 選んでも撮れない範囲か（動画で、小さすぎる）
+    fn refused(&self, r: &RECT) -> bool {
+        self.mode == Mode::Video && !recorder::big_enough(r)
     }
 
     /// 枠を描いてよい範囲と、枠の太さ（クライアントの座標）。
@@ -84,7 +121,7 @@ impl State {
 }
 
 /// 枠の太さ（96 dpi のとき）。モニターの拡大率に合わせて太くする
-const FRAME_96DPI: i32 = 3;
+pub const FRAME_96DPI: i32 = 3;
 
 /// 撮る範囲 r のまわりに描く枠の、外側と内側の四角。
 /// 枠はふつう r の外側に描く（撮れる画像に枠がかからないことが見てわかるように）。
@@ -210,13 +247,12 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
             let p = lparam_xy(lp);
             let _ = ReleaseCapture();
             let finished = with_state(|s| {
-                let Some(a) = s.press.take() else { return false };
-                if s.dragging || !windows_list::is_click(a, p) {
-                    s.result = Some(sel_rect(a, p));
-                } else if let Some(t) = s.hover {
-                    s.result = Some(s.to_client(t.rect()));
-                }
-                // 何も選ばれていないところのクリックは、何もしない
+                let Some(a) = s.press else { return false };
+                s.dragging |= !windows_list::is_click(a, p);
+                s.drag_to = p;
+                // 何も選ばれていないところのクリックと、撮れない範囲は、何もしない
+                s.result = s.highlight().filter(|r| !s.refused(r));
+                s.press = None;
                 s.dragging = false;
                 s.update_hover(p);
                 s.result.is_some()
@@ -261,7 +297,12 @@ unsafe fn paint(hdc: HDC, s: &State) {
         let _ = BitBlt(back, r.left, r.top, r.right - r.left, r.bottom - r.top, Some(s.dc_orig), r.left, r.top, SRCCOPY);
         let (clip, t) = s.frame_clip(r);
         let (o, i) = frame_rects(r, clip, t);
-        let br = CreateSolidBrush(COLORREF(0x00ffcc00)); // 水色（BGR）
+        let color = match s.mode {
+            _ if s.refused(&r) => FRAME_TOO_SMALL,
+            Mode::Image => FRAME_IMAGE,
+            Mode::Video => FRAME_VIDEO,
+        };
+        let br = CreateSolidBrush(color);
         for bar in [
             RECT { left: o.left, top: o.top, right: o.right, bottom: i.top },
             RECT { left: o.left, top: i.bottom, right: o.right, bottom: o.bottom },
@@ -273,6 +314,17 @@ unsafe fn paint(hdc: HDC, s: &State) {
             }
         }
         let _ = DeleteObject(br.into());
+        if s.refused(&r) {
+            // 小さすぎることを、枠の下に書く
+            let font = theme::make_font(14 * t / FRAME_96DPI.max(1), 600);
+            let label = format!("{0}×{0} 以上にしてください", recorder::MIN_SIZE);
+            let tw = theme::text_w(back, font, &label);
+            let at = RECT { left: o.left, top: o.bottom + t, right: o.left + tw + 12 * t, bottom: o.bottom + t + 10 * t };
+            theme::fill(back, at, COLORREF(0x00202020));
+            SetBkMode(back, TRANSPARENT);
+            theme::text(back, font, 0xffffff, &label, at, DT_CENTER);
+            let _ = DeleteObject(font.into());
+        }
     }
     let _ = BitBlt(hdc, 0, 0, w, h, Some(back), 0, 0, SRCCOPY);
     SelectObject(back, old);
@@ -280,9 +332,19 @@ unsafe fn paint(hdc: HDC, s: &State) {
     let _ = DeleteDC(back);
 }
 
-/// 画面を止めて重ね合わせを出し、選んだ範囲を返す（やめたら None）。
+/// 画面を止めて重ね合わせを出し、選んだ範囲の画像を返す（やめたら None）。
 /// on_shown は表示した直後に、重ね合わせの窓を渡して呼ぶ（試験で使う）。
 pub fn select_region(on_shown: impl FnOnce(HWND)) -> windows::core::Result<Option<Shot>> {
+    Ok(select(Mode::Image, on_shown)?.map(|(shot, r)| shot.crop(r)))
+}
+
+/// 動画に録る範囲を選ぶ。返すのは、仮想スクリーンの座標の四角（モニター 1 枚の中にあり、幅と高さが偶数）
+pub fn select_video(on_shown: impl FnOnce(HWND)) -> windows::core::Result<Option<RECT>> {
+    Ok(select(Mode::Video, on_shown)?.map(|(_, r)| r))
+}
+
+/// 返すのは、止めた画面の全体と、選んだ四角（仮想スクリーンの座標）
+fn select(mode: Mode, on_shown: impl FnOnce(HWND)) -> windows::core::Result<Option<(Shot, RECT)>> {
     let vr = capture::virtual_rect();
     let shot = capture::capture(vr)?;
     // 画面を止めたときのウィンドウの並び
@@ -300,6 +362,7 @@ pub fn select_region(on_shown: impl FnOnce(HWND)) -> windows::core::Result<Optio
     };
     drop(dim);
     let mut state = State {
+        mode,
         shot,
         dc_orig,
         dc_dim,
@@ -307,6 +370,7 @@ pub fn select_region(on_shown: impl FnOnce(HWND)) -> windows::core::Result<Optio
         monitors,
         windows,
         hover: None,
+        hover_mon: None,
         press: None,
         dragging: false,
         drag_to: (0, 0),
@@ -367,10 +431,9 @@ pub fn select_region(on_shown: impl FnOnce(HWND)) -> windows::core::Result<Optio
     let s = STATE.with(|s| s.borrow_mut().take()).unwrap();
     free_mem_dc(s.dc_orig);
     free_mem_dc(s.dc_dim);
-    Ok(s.result.map(|r| {
-        // クライアントの座標 → 仮想スクリーンの座標
-        s.shot.crop(RECT { left: r.left + vr.left, top: r.top + vr.top, right: r.right + vr.left, bottom: r.bottom + vr.top })
-    }))
+    // クライアントの座標 → 仮想スクリーンの座標
+    let result = s.result.map(|r| RECT { left: r.left + vr.left, top: r.top + vr.top, right: r.right + vr.left, bottom: r.bottom + vr.top });
+    Ok(result.map(|r| (s.shot, r)))
 }
 
 #[cfg(test)]
