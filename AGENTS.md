@@ -36,7 +36,7 @@ Windows 用のスクリーンショットのアプリ。
 - **配り方: GitHub Releases** に両方の exe を置く。最初は手でビルドして上げ、あとで GitHub Actions にする
 - **DPI**: Per-Monitor DPI Aware V2 で動かし、座標は物理ピクセルで扱う。範囲がずれないことが一番大事（モニターごとに拡大率が違っても、境目をまたいでも）
 - 管理者の権限は要らないようにする。自動起動と右クリックのメニューは、ユーザー単位（HKCU）に登録する
-- **動画**（2026-12-25 に決めた。経緯と試作の結果は `docs/plans/video-recording.md`）: 画面は Windows.Graphics.Capture、音は WASAPI のループバック、MP4 は Media Foundation（H.264 と AAC）、再生は Media Engine。Media Foundation の DLL は遅れて読む（無い Windows でも、画像の機能は動くように）
+- **動画**（2026-12-25 に決めた。経緯と試作の結果は `docs/plans/archive/video-recording.md`）: 画面は Windows.Graphics.Capture、音は WASAPI のループバック、MP4 は Media Foundation（H.264 と AAC）、再生は Media Engine。Media Foundation の DLL は遅れて読む（無い Windows でも、画像の機能は動くように）
 
 ## 実行環境
 

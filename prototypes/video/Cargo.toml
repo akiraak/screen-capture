@@ -1,4 +1,4 @@
-# 動画を撮る機能の試作（docs/plans/video-recording.md の Step 2）。
+# 動画を撮る機能の試作（docs/plans/archive/video-recording.md の Step 2）。
 # アプリには入らない。確かめ終わったら消す。
 [package]
 name = "video-proto"

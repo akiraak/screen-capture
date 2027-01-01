@@ -1,6 +1,6 @@
 # GitHub Actions でビルドする
 
-2026-12-06 作成。「配る」（[plan](../release.md)）の Step 5。
+2026-12-06 作成。「配る」（[plan](release.md)）の Step 5。
 
 ## 目的・背景
 
